@@ -1,0 +1,33 @@
+{
+  "mcpServers": {
+    "agy-porter": {
+      "command": "node",
+      "args": [
+        "scripts/mcp-server.mjs"
+      ],
+      "tools": {
+        "porter_open": {
+          "eager": false
+        },
+        "porter_status": {
+          "eager": true
+        },
+        "porter_enqueue": {
+          "eager": false
+        },
+        "porter_adopt": {
+          "eager": false
+        },
+        "porter_approve": {
+          "eager": false
+        },
+        "porter_run": {
+          "eager": false
+        },
+        "porter_sources": {
+          "eager": false
+        }
+      }
+    }
+  }
+}

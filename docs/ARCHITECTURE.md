@@ -1,0 +1,69 @@
+# 哈基搬运工 · AGY Porter — V1 架构与核心契约
+
+## 1. 定位与边界
+
+- **一句话定位**：面向个人图书馆门户的全网素材自动化「下载 → 校验 → 元数据索引 → 归档入库」执行中枢。
+- **双层解耦**：
+  - **哈基信使（`agy-pulse`）**：轻量、只读、零 Token 情报雷达，负责发现上新与展示消息流。
+  - **哈基搬运工（`agy-porter`）**：独立执行层，负责限速拉取、最高画质封装、多盘存量认领防重下与个人图书馆规范落盘。
+- **代码与数据彻底分离**：
+  - 插件源码仓库完全通用脱敏，不写死个人盘符、目录名或凭据。
+  - 个人配置、目标库映射、登录态凭据、去重账本与临时暂存区全部存储在独立数据目录 `~/.agy-porter/`（支持 `AGY_PORTER_HOME` 环境变量覆盖，可由 `agy-pocket` 统一加密同步）。
+
+## 2. 执行架构（路线 A：插件壳 + 可脱壳无头 Worker）
+
+- **MCP Server + 侧边栏面板（`scripts/mcp-server.mjs` + `ui/porter.html`）**：
+  - 浏览任务队列（待放行 / 排队与搬运中 / 已入库 / 失败核补）、粘贴链接/合集入队、执行多盘存量认领、审批半自动任务、管理订阅源与落盘目录映射。
+- **独立可脱壳无头 Worker（`scripts/worker.mjs`）**：
+  - 可脱离 Antigravity 单独运行（`npm run worker:once` 单轮清空或 `npm run worker` 后台守护轮询），关闭 IDE 也不中断大文件下载或长系列慢速搬运。
+  - 面板、MCP 与独立 Worker 通过原子目录锁 `.agy-porter.lock/` 共享 `~/.agy-porter/` 账本，杜绝并发抢写。
+
+## 3. 四大核心契约
+
+### 3.1 统一任务状态机
+
+`pending` → `[awaiting_approval]` → `downloading` → `verifying` → `archiving` → `done` / `failed`（以及用户主动取消的 `cancelled`）。
+
+- 每条任务强制携带规范化 `dedupeKey`（例如 `bilibili:video:BV184DQBWEFh` 或含分 P 的 `bilibili:video:BV184DQBWEFh:p2`），跨「排队中 / 已完成 / 存量已认领」全局强去重。
+
+### 3.2 多盘存量认领（Adopt Existing）与防重下
+
+- `config.scanRoots`：允许配置多个只读扫描根目录（例如同构分流的多个硬盘影视/视频库）。
+- `lib/adopt.mjs` 以**严格只读**方式递归扫描，从文件名提取 `BVID`（及可选 `CID`、是否带同名 `.xml` 弹幕）登记进 `adopted.json`，**绝不移动、重命名或修改任何老文件**。
+- 新追更或补缺集时同时核查 `adopted.json` 与 `jobs.json`，实现：
+  - `new-only`：仅搬运存量之后的新增内容；
+  - `fill-missing`：精准补全系列中缺失的集数，跳过已存在项。
+
+### 3.3 可插拔站点适配器契约（Adapter Interface）
+
+`lib/adapters/index.mjs` 注册所有站点适配器，每个适配器统一实现：
+
+- `id` / `displayName` / `mediaType`
+- `canHandle(input)`
+- `expand(source, ctx)`：将单条链接、合集、列表或 UP 主关键词规则展开为标准化待搬条目
+- `fetch(job, stagingDir, ctx)`：调用底层工具拉取资源至 `stagingDir`
+- `verify(job, stagingDir, ctx)`：校验产出主文件非空、封装完整并提取实际质量元数据
+
+**V1 首发适配器：`bilibili`**
+- **主力引擎**：本机 `BBDown`（强制优先拉取最高可用画质——严禁设置 4K 60fps 硬上限，原生支持 8K / 杜比视界 / HDR / Hi-Res / 同名 `.xml` 弹幕）；
+- **兜底引擎**：`yt-dlp` + `ffmpeg`；
+- **支持源形态**：单视频 `BV`、公开收藏夹 `fav`、UP 主合集 `season`、旧版视频列表 `series`、以及 `up-keyword`（UP 主投稿 + 标题关键词过滤）。
+
+### 3.4 扁平落盘与个人图书馆索引契约
+
+- 默认沿用清爽的**同系列扁平单目录**风格：
+  - `<writeRoot>/<targetSubdir>/<可选序号><标题>.<BVID>.<CID>.mp4`
+  - 同名 `<可选序号><标题>.<BVID>.<CID>.xml` 弹幕紧贴主视频并排。
+- 结构化元数据（含 `schemaVersion`、`mediaType`、`sourcePlatform`、`sourceId`、`bvid`、`cid`、`title`、`creator`、`series`、`publishedAt`、`fetchedAt`、`quality`、`files`、`sha256`）集中写入 `~/.agy-porter/indexes/<seriesKey>.json`（可选同步写系列目录内单文件 `.porter-index.json`），避免每集散落过多零碎副文件。
+- 所有下载先落在 `~/.agy-porter/staging/<jobId>/`，经校验通过后再原子移入目标库，绝不在正式库残留 `.part` 半残文件。
+
+### 3.5 与哈基信使（`agy-pulse`）双向零侵入协议
+
+- **信使 → 搬运工**：投递标准派单 JSON 至 `~/.agy-porter/inbox/<jobReqId>.json`（`agy-pulse` 端支持白名单源自动投递与气泡一键「交给搬运工」）。
+- **搬运工 → 信使**：遵循聚合不刷屏原则，仅在整批任务完工或出现 `awaiting_approval` 需人工放行时，通过带锁安全写回推一条摘要消息到 `~/.agy-pulse/`（兼容 `pulse_ingest` 数据格式）。
+
+## 4. 刻意暂缓项与预留接口
+
+- **V2 站点适配器槽位**：ArtSee 慢爬与 429 退避、漫画站、`gallery-dl` 通用画廊适配器（直接按 Adapter 接口插入 `lib/adapters/`）。
+- **半自动网盘与强风控接管**：已内置 `awaiting_approval` 状态机与 `porter_approve` 接口，后续可挂接「接管浏览器/网盘本地下载目录继续整理入库」。
+- **常驻服务壳**：独立无头 `scripts/worker.mjs` 已与 MCP 解耦，后续可零改造挂载 Windows 计划任务或系统服务。

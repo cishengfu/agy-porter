@@ -1,0 +1,9 @@
+{
+  "id": "agy-porter",
+  "name": "哈基搬运工 · AGY Porter",
+  "version": "0.1.0",
+  "description": "与哈基信使双层解耦的本地素材自动搬运、多盘存量认领防重下与个人图书馆规范入库执行中枢。",
+  "repository": "https://github.com/cishengfu/agy-porter",
+  "license": "MIT",
+  "tags": ["porter", "downloader", "bilibili", "library", "mcp-app", "haji-family"]
+}
