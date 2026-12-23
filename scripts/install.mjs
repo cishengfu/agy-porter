@@ -142,6 +142,7 @@ export function installPlugin(opts = {}) {
     'ui/porter.html',
     'scripts/mcp-server.mjs',
     'scripts/worker.mjs',
+    'scripts/pipeline.mjs',
   ];
   if (fs.statSync(path.join(REPO_ROOT, 'assets'), { throwIfNoEntry: false })?.isDirectory()) {
     entries.push('assets');

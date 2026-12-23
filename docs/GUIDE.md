@@ -1,6 +1,6 @@
 # 哈基搬运工 · AGY Porter 详细指南（上手、原理与大白话翻译）
 
-> 本文档面向所有 Google Antigravity 用户，介绍 **`agy-porter`（v0.1.0）** 的定位理念、**装上与没装的实际差异**、外部媒体工具准备、多盘存量认领防重下、独立无头 Worker 挂机与常见排查。
+> 本文档面向所有 Google Antigravity 用户，介绍 **`agy-porter`（v0.2.0）** 的定位理念、**装上与没装的实际差异**、外部媒体工具准备、多盘存量认领防重下与磁盘溢流保护、独立无头 Worker / 无人值守防下架流水线与常见排查。
 
 ---
 
@@ -23,7 +23,7 @@
 | **追更几十/几百集的 B 站系列** | 手动记下看到第几集，隔两周补更时分不清哪集下过、哪集漏了。 | 一次只读认领本地多个盘的存量目录（零改动老文件），之后填合集/列表链接自动 `fill-missing` 精准补缺，已有视频 100% 跳过。 |
 | **追求最高画质与原汁原味弹幕** | 命令行每次敲一长串参数，容易忘下弹幕或误限 4K 60fps。 | 主力调度本机 `BBDown`，**默认最高可用画质且绝不设 4K 60fps 硬上限**（支持 8K / HDR / 杜比视界 / Hi-Res），同步保留同名 `.xml` 弹幕。 |
 | **下载中途断网、报错或关了 IDE** | 正式收藏夹里留一堆 `.part` 残片，重来还得手动删垃圾。 | 全程先落盘至 `~/.agy-porter/staging/` 暂存区，经 `ffprobe` 验完再跨盘原子移入正式库；支持独立终端 `npm run worker` 脱壳长跑。 |
-| **多盘分流收藏（老盘满、新盘接棒）** | 老硬盘塞满了换新盘存，工具只认一个目录，导致老盘里有的视频又被重下。 | `scanRoots` 支持填多个只读老库目录，`writeRoot` 单独指向新写入盘，查重跨全盘、写入走新盘。 |
+| **多盘分流收藏（老盘满、新盘接棒）** | 老硬盘塞满了换新盘存，工具只认一个目录，导致老盘里有的视频又被重下，甚至直接撑爆老盘。 | `scanRoots` + `writeRoot` + `fallbackWriteRoots` 统一跨盘查重；配合 `minFreeSpaceGb` 安全阈值，主盘逼近阈值时自动平滑溢流至备用盘并镜像目录结构，全盘不足则保留暂存区安全停机并告警。 |
 | **需要登录才能下高画质或防风控** | 明文把 Cookie 敲进命令行参数，容易留在终端历史或日志里泄露。 | 登录态独立保存在 `0o600` 权限的 `~/.agy-porter/secrets.json`，通过临时受限配置文件传给工具，永不进命令行参数、日志或给模型返回。 |
 
 ---
@@ -44,8 +44,9 @@
 
 1. 打开 **哈基搬运工** 侧边栏（对 AI 说「打开哈基搬运工」或从左侧/右侧面板打开）。
 2. 切到 **设置** 页签：
-   - **落盘根目录（`writeRoot`）**：填新下载视频要存入的硬盘根目录（如 `D:\Media\Bilibili`）。
-   - **存量只读扫描目录（`scanRoots`）**：可填一个或多个历史收藏根目录（每行一个）。
+   - **落盘根目录（`writeRoot`）**：填新下载视频要存入的主硬盘根目录（如 `D:\Media\Bilibili`）。
+   - **磁盘余量安全阈值（`minFreeSpaceGb`）与备用溢流目录（`fallbackWriteRoots`）**：默认保留 `50 GB` 余量（设为 `0` 可关闭阈值检查）；当主盘剩余空间低于安全阈值（或不足以容纳本次新产物）时，按顺序自动溢流到首个满足条件的备用目录并镜像相同子目录结构。
+   - **存量只读扫描目录（`scanRoots`）**：可填一个或多个历史收藏根目录（每行一个）；默认认领会自动合并覆盖 `scanRoots + writeRoot + fallbackWriteRoots`。
 3. 切到 **存量认领** 页签，点击扫描（或对 AI 说「帮我认领本地存量视频」调用 `porter_adopt`）。
    - 该过程**严格只读**，仅提取文件名里的 `BVID / CID` 与同名 `.xml` 信息写入 `~/.agy-porter/adopted.json`，**绝不移动、重命名或修改任何老文件**。
 
@@ -76,8 +77,11 @@ npm run worker:once
 # 持续后台守护轮询（默认每 15 秒检查一次队列与信使 inbox）
 npm run worker
 
-# 可选参数：自定义单批上限或指定独立数据目录
-node scripts/worker.mjs --once --max-jobs 20 --data-dir "/path/to/custom-home"
+# 可选参数：自定义单批上限、输出纯 JSON 摘要、或指定独立数据目录与信使目录
+node scripts/worker.mjs --once --json --max-jobs 20 --data-dir "/path/to/custom-home" --pulse-dir "/path/to/pulse-home"
+
+# 无人值守三阶段条件串联流水线（信使巡检 → 条件搬运 → 可选归档后钩子，读取 <dataDir>/pipeline.json）
+node scripts/pipeline.mjs --json
 ```
 
 ---
@@ -88,10 +92,11 @@ node scripts/worker.mjs --once --max-jobs 20 --data-dir "/path/to/custom-home"
 
 | 文件 / 目录 | 作用 | 是否进 `agy-pocket` U 盘备份 |
 | :--- | :--- | :---: |
-| `config.json` | 目录映射、限速间隔（默认 `3500ms`）、追更源清单 | ✅ 默认同步 |
+| `config.json` | 目录映射、磁盘余量阈值、备用溢流目录、限速间隔（默认 `3500ms`）、追更源清单 | ✅ 默认同步 |
 | `adopted.json` / `jobs.json` / `indexes/` | 存量防重下账本、任务队列、个人图书馆集中元数据索引 | ✅ 默认同步 |
+| `pipeline.json` | 可选定时防下架流水线外置配置（路径因机而异，建议按本机环境配置） | 按需自管 |
 | `secrets.json`（权限 `0o600`） | 可选 B 站登录态（`bilibiliCookie` / `bilibiliCookieFile`） | ❌ 强制排除 |
-| `staging/` / `state.json` / `.agy-porter.lock/` | 临时下载暂存、运行态心跳、并发目录锁 | ❌ 强制排除 |
+| `staging/` / `state.json` / `.agy-porter.lock/` / `locks/` / `logs/` | 临时下载暂存、运行态心跳、并发目录锁、流水线互斥锁与滚动脱敏日志 | ❌ 强制排除 |
 
 ### 安全与合规红线
 - **需要高画质登录态时**：在侧边栏设置页填入 `bilibiliCookie`（或 `secrets.json` 中配 `bilibiliCookieFile` 供 `yt-dlp` 使用）。运行 `BBDown` 时会自动写入临时受限配置文件传入并在退出后清理，**绝不出现在进程命令行参数、日志、报错信息或 AI 回复中**。

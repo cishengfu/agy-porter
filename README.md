@@ -3,7 +3,7 @@
   <h1>哈基搬运工 · AGY Porter</h1>
   <p>与哈基信使双层解耦的本地素材自动搬运、多盘存量认领防重下与个人图书馆规范入库执行中枢</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.1.0-263f5c?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.2.0-263f5c?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/worker-headless-blue?style=flat-square" alt="headless-worker" />
@@ -19,16 +19,17 @@
 - **路线 A 双入口执行引擎（侧边栏控制台 + 独立可脱壳无头 Worker）**
   - 平时在 Antigravity 侧边栏/分屏面板粘贴链接、审批待放行项、查看进度；
   - 遇到几百集的长系列或需要通宵限速慢爬的任务，可在任意终端启动 `npm run worker`（`scripts/worker.mjs`），关掉 IDE 也不中断、不丢断点。
-- **多盘只读存量认领（Adopt Existing）防重下**
-  - 支持在 `~/.agy-porter/config.json` 中配置多个只读扫描根目录（`scanRoots`）与新文件写入根目录（`writeRoot`）；
-  - 严格只读扫描本地已有系列目录，按 `BVID / CID` 登记跨状态去重账本，**零改动老文件、绝不重复下载已有视频**，精准支持「仅追新增 / 仅补缺集 / 仅拉最新 N 期」。
+- **多盘只读存量认领（Adopt Existing）防重下与磁盘余量自动溢流**
+  - 支持在 `~/.agy-porter/config.json` 中配置多个只读扫描根目录（`scanRoots`）、主写入根目录（`writeRoot`）、磁盘余量安全阈值（`minFreeSpaceGb`，默认 `50` GB，`0` 表示关闭）与备用溢流根目录列表（`fallbackWriteRoots`）；
+  - 严格只读扫描 `scanRoots + writeRoot + fallbackWriteRoots` 本地已有系列目录，按 `BVID / CID` 登记跨状态去重账本，**零改动老文件、绝不重复下载已有视频**，精准支持「仅追新增 / 仅补缺集 / 仅拉最新 N 期」；
+  - 内置下载前预检与入库前复检双道空间门禁：主盘余量低于阈值时按序自动溢流至首个充足备用目录并镜像子目录结构；全部磁盘不足时保留暂存区产物安全停机并推送高可见度信使告警。
 - **V1 首发 B 站适配器（绝不设 4K 60fps 硬上限）**
-  - 主力调度本机 **`BBDown`**（默认拉取最高可用画质，支持 8K / 杜比视界 / HDR / Hi-Res 与同名 `.xml` 弹幕），缺失时自动回退 `yt-dlp` + `ffmpeg`；
+  - 主力调度本机 **`BBDown`**（默认拉取最高可用画质，支持 8K / 杜比视界 / HDR / Hi-Res 与同名 `.xml` 弹幕；内置 `--force-replace-host false --allow-pcdn` 抗 CDN 403、同名弹幕 `.ass` 自动去重与 Windows UTF-8/GBK 双解码防乱码），缺失时自动回退 `yt-dlp` + `ffmpeg`；
   - 支持单视频 `BV`、公开收藏夹 `fav`、UP 主合集 `season`、旧版视频列表 `series` 及 `up:<mid>:<keyword>` 关键词筛选；
   - 默认采用清爽的同系列扁平目录（`<标题>.<BVID>.<CID>.mp4` + 同名 `.xml` 弹幕），所有下载先在独立暂存区完成并经 `ffprobe` 校验后再跨盘原子移入目标库。
 - **与哈基信使零侵入双向联动**
   - 自动消费 `~/.agy-porter/inbox/` 派单（支持信使白名单自动入队与气泡一键搬运）；
-  - 整批完工或出现需人工放行阻塞时，聚合回推一条精简通知到 `~/.agy-pulse/`，绝不单条刷屏。
+  - 整批完工、主盘溢流、磁盘不足停机或出现需人工放行阻塞时，聚合回推一条精简通知到 `~/.agy-pulse/`（支持全链路透传 `pulseDataDir` 隔离防串台），绝不单条刷屏。
 
 ## 数据隔离与安全边界
 
@@ -37,6 +38,7 @@
   - `config.json`：非敏感目录映射、限速与追更源清单
   - `secrets.json`（`0o600`）：可选本机登录态凭据，绝不写入命令行参数、日志或元数据索引
   - `jobs.json` / `adopted.json` / `state.json`：带目录锁的任务队列、存量去重账本与 Worker 状态
+  - `pipeline.json` / `locks/` / `logs/`：可选的定时防下架流水线外置配置、并发互斥锁与自动轮转脱敏日志
   - `staging/` / `inbox/` / `indexes/`：下载暂存区、外部派单收件箱与面向个人图书馆门户的集中元数据索引
 
 ## 安装与开发
@@ -52,12 +54,29 @@ node scripts/install.mjs
 - **启动独立可脱壳无头 Worker**：
 
 ```bash
-# 单轮清空当前排队任务
+# 单轮清空当前排队任务（末尾输出 PORTER_SUMMARY_JSON 结构化摘要）
 npm run worker:once
+
+# 纯 JSON 模式单轮运行（适合外部定时脚本零猜测解析）
+node scripts/worker.mjs --once --json
 
 # 持续后台轮询消费信使派单与队列
 npm run worker
 ```
+
+- **无人值守定时防下架流水线（脱离 IDE 运行）**：
+
+  `scripts/pipeline.mjs` 提供通用的三阶段条件串联编排（`信使巡检 → 条件搬运 → 可选归档后钩子`），全部读取外置 `<dataDir>/pipeline.json` 配置，内置原子防重入锁（含 stale lock 回收）、`1 MiB` 滚动脱敏日志与全子进程 `windowsHide: true`：
+
+```bash
+# 读取 ~/.agy-porter/pipeline.json 执行一轮条件串联
+node scripts/pipeline.mjs --json
+
+# 调试或手工全链路核验（强制执行搬运与已配置的后处理钩子）
+node scripts/pipeline.mjs --config /path/to/pipeline.json --force-porter --force-post-archive --json
+```
+
+  `pipeline.json` 可选字段：`nodePath`、`pulsePollScript`、`porterWorkerScript`、`postArchiveCommand`（开源默认留空，仅在有新视频入库 `archivedCount > 0` 时触发）、`timeouts`、`lock` 与 `log`。Windows 计划任务建议配合 `wscript.exe //B //Nologo` 无窗 VBS 包装启动以彻底避免黑框弹窗。
 
 ## 架构留门与刻意暂缓项
 

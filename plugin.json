@@ -1,7 +1,7 @@
 {
   "name": "agy-porter",
   "displayName": "哈基搬运工 · AGY Porter",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "logo": "assets/logo.png",
   "author": {
     "name": "cishengfu",
@@ -19,7 +19,7 @@
     "library",
     "mcp-app"
   ],
-  "description": "哈基搬运工（AGY Porter）：与哈基信使双层解耦的本地素材自动搬运、存量目录认领防重下与个人图书馆规范入库执行中枢。支持可脱壳独立无头 Worker、B 站最高画质无硬上限拉取（BBDown 主力 / yt-dlp 兜底）与同名弹幕扁平落盘，预留多站点适配器与半自动放行槽位。",
+  "description": "哈基搬运工（AGY Porter）：与哈基信使双层解耦的本地素材自动搬运、存量目录认领防重下与个人图书馆规范入库执行中枢。支持可脱壳独立无头 Worker、B 站最高画质无硬上限拉取（BBDown 主力抗 CDN 403 / yt-dlp 兜底）与同名弹幕扁平落盘、双门禁磁盘余量自动溢流保护及通用三阶段静默防下架定时流水线。",
   "suggestedPrompts": [
     "打开哈基搬运工侧边栏任务面板",
     "扫描我的本地视频目录并认领已有 B 站存量防重下",

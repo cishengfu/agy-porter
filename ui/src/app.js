@@ -1,6 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from './mcp-bridge.js';
 
-const app = new App({ name: 'agy-porter', version: '0.1.0' }, {});
+const app = new App({ name: 'agy-porter', version: '0.2.0' }, {});
 
 const STATUS_LABELS = {
   pending: '排队中',
@@ -78,6 +78,8 @@ function syncConfigForm(snap) {
   if (!snap?.config) return;
   state.cfgForm = {
     writeRoot: snap.config.writeRoot || '',
+    minFreeSpaceGb: String(snap.config.minFreeSpaceGb ?? 50),
+    fallbackWriteRootsText: (snap.config.fallbackWriteRoots || []).join('\n'),
     scanRootsText: (snap.config.scanRoots || []).join('\n'),
     defaultSeriesRoot: snap.config.defaultSeriesRoot || 'B站 - up主合集',
     writeSidecarIndex: Boolean(snap.config.writeSidecarIndex),
@@ -233,7 +235,7 @@ function renderQueueView(snap) {
       <div class="row-grid">
         <div>
           <label for="enqueue-subdir">目标相对子目录（可选，留空自动按 UP主/系列 归档）</label>
-          <input id="enqueue-subdir" type="text" value="${esc(state.draftSubdir)}" placeholder="例如：B站 - up主合集/STN工作室/STN快报/SE08.5" />
+          <input id="enqueue-subdir" type="text" value="${esc(state.draftSubdir)}" placeholder="例如：B站 - up主合集/示例UP主/示例合集" />
         </div>
         <div>
           <label for="enqueue-mode">去重模式</label>
@@ -288,6 +290,7 @@ function renderQueueView(snap) {
                     <div class="job-meta">
                       ${esc(j.bvid || j.dedupeKey)} ｜ 目标：${esc(j.targetSubdir || '.')} ｜ 来源：${esc(j.origin || 'manual')}
                       ${j.quality?.resolution ? ` ｜ 实得画质：${esc(j.quality.resolution)}${j.quality.fps ? ` ${esc(j.quality.fps)}fps` : ''}${j.quality.hdr ? ' HDR' : ''}` : ''}
+                      ${j.usedFallbackRoot && j.resolvedWriteRoot ? `<br/>备用盘溢流落盘：${esc(j.resolvedWriteRoot)}` : ''}
                     </div>
                     ${j.lastError ? `<div class="job-err">${esc(j.lastError)}</div>` : ''}
                     <div class="job-actions">
@@ -319,13 +322,13 @@ function renderSourcesView(snap) {
         </div>
         <div>
           <label for="src-label">系列别名</label>
-          <input id="src-label" type="text" value="${esc(state.srcLabel)}" placeholder="例：STN快报 第8.5季" />
+          <input id="src-label" type="text" value="${esc(state.srcLabel)}" placeholder="例：示例合集 第1季" />
         </div>
       </div>
       <div class="row-grid">
         <div>
           <label for="src-subdir">落盘相对子目录（相对 writeRoot）</label>
-          <input id="src-subdir" type="text" value="${esc(state.srcSubdir)}" placeholder="B站 - up主合集/STN工作室/STN快报/SE08.5" />
+          <input id="src-subdir" type="text" value="${esc(state.srcSubdir)}" placeholder="B站 - up主合集/示例UP主/示例合集" />
         </div>
         <div>
           <label for="src-mode">同步模式</label>
@@ -384,8 +387,8 @@ function renderAdoptView(snap) {
         已配置的常驻扫描目录（${roots.length} 个）：${roots.length ? esc(roots.join(' ｜ ')) : '尚未配置，请在下方临时输入或在「设置」中保存。'}
       </div>
       <div class="field" style="margin-top:10px;">
-        <label for="adopt-roots">可选临时指定扫描目录（每行一个绝对路径，留空则扫描上方已配置目录）</label>
-        <textarea id="adopt-roots" class="big-textarea" placeholder="例如：&#10;F:\\2.影视\\4.收藏的视频（大多是B站扒下来的）&#10;G:\\4.收藏的视频（大多是B站扒下来的）">${esc(state.extraAdoptRoots)}</textarea>
+        <label for="adopt-roots">可选临时指定扫描目录（每行一个绝对路径，留空则自动扫描 scanRoots + writeRoot + fallbackWriteRoots）</label>
+        <textarea id="adopt-roots" class="big-textarea" placeholder="例如：&#10;D:\\Media\\Archive\\Bilibili&#10;E:\\Media\\Bilibili">${esc(state.extraAdoptRoots)}</textarea>
       </div>
       <div class="btn-row">
         <button class="btn" data-act="adopt-dry" ${state.busy ? 'disabled' : ''}>只读预演统计</button>
@@ -409,7 +412,7 @@ function renderAdoptView(snap) {
       </div>
       ${
         top.length === 0
-          ? `<div class="empty-state">去重账本里还没有存量记录。扫描 F/G 盘已有视频目录后，以后追更会自动跳过所有已收藏集数。</div>`
+          ? `<div class="empty-state">去重账本里还没有存量记录。扫描本机已有视频目录后，以后追更会自动跳过所有已收藏集数。</div>`
           : top
               .map(
                 (item) => `
@@ -435,17 +438,27 @@ function renderSettingsView(snap) {
       </div>
       <div class="field">
         <label for="cfg-write-root">新搬运文件写入根目录（writeRoot，完整绝对路径）</label>
-        <input id="cfg-write-root" type="text" value="${esc(f.writeRoot)}" placeholder="例如：G:\\4.收藏的视频（大多是B站扒下来的）" />
-      </div>
-      <div class="field">
-        <label for="cfg-scan-roots">只读存量扫描根目录列表（scanRoots，每行一个完整绝对路径）</label>
-        <textarea id="cfg-scan-roots" class="big-textarea" placeholder="F:\\2.影视\\4.收藏的视频（大多是B站扒下来的）&#10;G:\\4.收藏的视频（大多是B站扒下来的）">${esc(f.scanRootsText)}</textarea>
+        <input id="cfg-write-root" type="text" value="${esc(f.writeRoot)}" placeholder="例如：D:\\Media\\Bilibili" />
       </div>
       <div class="row-grid">
+        <div>
+          <label for="cfg-min-free-gb">磁盘余量安全阈值（GB，0 表示关闭检查）</label>
+          <input id="cfg-min-free-gb" type="number" min="0" max="1000000" step="1" value="${esc(f.minFreeSpaceGb)}" />
+        </div>
         <div>
           <label for="cfg-series-root">默认合集子目录前缀</label>
           <input id="cfg-series-root" type="text" value="${esc(f.defaultSeriesRoot)}" />
         </div>
+      </div>
+      <div class="field">
+        <label for="cfg-fallback-roots">备用溢流写入根目录列表（fallbackWriteRoots，主盘余量不足时按顺序自动溢流，每行一个绝对路径）</label>
+        <textarea id="cfg-fallback-roots" class="big-textarea" placeholder="例如：&#10;E:\\Media\\Bilibili-Overflow">${esc(f.fallbackWriteRootsText)}</textarea>
+      </div>
+      <div class="field">
+        <label for="cfg-scan-roots">只读存量扫描根目录列表（scanRoots，每行一个完整绝对路径）</label>
+        <textarea id="cfg-scan-roots" class="big-textarea" placeholder="D:\\Media\\Archive\\Bilibili&#10;E:\\Media\\Bilibili">${esc(f.scanRootsText)}</textarea>
+      </div>
+      <div class="row-grid">
         <div>
           <label for="cfg-engine">B 站下载引擎（均坚持最高可用画质无硬上限）</label>
           <select id="cfg-engine">
@@ -538,6 +551,8 @@ function captureDrafts() {
 
   if (state.cfgForm && document.getElementById('cfg-write-root')) {
     state.cfgForm.writeRoot = document.getElementById('cfg-write-root').value;
+    state.cfgForm.minFreeSpaceGb = document.getElementById('cfg-min-free-gb').value;
+    state.cfgForm.fallbackWriteRootsText = document.getElementById('cfg-fallback-roots').value;
     state.cfgForm.scanRootsText = document.getElementById('cfg-scan-roots').value;
     state.cfgForm.defaultSeriesRoot = document.getElementById('cfg-series-root').value;
     state.cfgForm.engine = document.getElementById('cfg-engine').value;
@@ -692,10 +707,17 @@ document.addEventListener('click', async (ev) => {
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const fallbackWriteRoots = (f.fallbackWriteRootsText || '')
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const minFreeSpaceGb = f.minFreeSpaceGb === '' ? 50 : Number(f.minFreeSpaceGb);
     const data = await callUiTool(
       'porter_ui_config',
       {
         writeRoot: f.writeRoot.trim(),
+        minFreeSpaceGb,
+        fallbackWriteRoots,
         scanRoots,
         defaultSeriesRoot: f.defaultSeriesRoot.trim(),
         writeSidecarIndex: f.writeSidecarIndex,

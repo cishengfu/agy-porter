@@ -1,4 +1,4 @@
-# 哈基搬运工 · AGY Porter — V1 架构与核心契约
+# 哈基搬运工 · AGY Porter — 架构与核心契约（v0.2.0）
 
 ## 1. 定位与边界
 
@@ -17,6 +17,9 @@
 - **独立可脱壳无头 Worker（`scripts/worker.mjs`）**：
   - 可脱离 Antigravity 单独运行（`npm run worker:once` 单轮清空或 `npm run worker` 后台守护轮询），关闭 IDE 也不中断大文件下载或长系列慢速搬运。
   - 面板、MCP 与独立 Worker 通过原子目录锁 `.agy-porter.lock/` 共享 `~/.agy-porter/` 账本，杜绝并发抢写。
+- **通用三阶段静默防下架定时流水线（`lib/pipeline.mjs` + `scripts/pipeline.mjs`）**：
+  - 读取外置 `<dataDir>/pipeline.json`，以全子进程 `windowsHide: true` 与剥离 `ANTIGRAVITY_*` 洁净环境按序串联「Step 1 信使巡检（异常容错不阻断）→ Step 2 零成本待办探测与条件搬运 → Step 3 仅在 `archivedCount > 0` 时触发外置 `postArchiveCommand`」；
+  - 内置原子文件互斥锁 `<dataDir>/locks/auto-archive.lock`（活跃持锁安全跳过、死 PID / 超龄 3 小时 stale lock 自动原子回收）与 `1 MiB × 3` 滚动脱敏日志 `<dataDir>/logs/auto-archive.log`。
 
 ## 3. 四大核心契约
 
@@ -28,7 +31,8 @@
 
 ### 3.2 多盘存量认领（Adopt Existing）与防重下
 
-- `config.scanRoots`：允许配置多个只读扫描根目录（例如同构分流的多个硬盘影视/视频库）。
+- `config.scanRoots` + `config.writeRoot` + `config.fallbackWriteRoots`：支持多盘历史库与溢流备用盘统一纳入防重下只读认领（自动去重合并）。
+- `config.minFreeSpaceGb`（默认 `50` GB，`0` 关闭阈值检查）与 `config.fallbackWriteRoots`（默认 `[]`）：提供下载前预检与入库移入前复检两道安全门禁。主盘余量不足时自动按序溢流至首个满足 `freeBytes >= minFreeSpaceBytes + artifactBytes` 的备用根并镜像相同子目录结构；全部候选根均不足时标记 `INSUFFICIENT_DISK_SPACE`、保留 `staging/` 产物安全停机并推送高可见度告警至 `agy-pulse`。
 - `lib/adopt.mjs` 以**严格只读**方式递归扫描，从文件名提取 `BVID`（及可选 `CID`、是否带同名 `.xml` 弹幕）登记进 `adopted.json`，**绝不移动、重命名或修改任何老文件**。
 - 新追更或补缺集时同时核查 `adopted.json` 与 `jobs.json`，实现：
   - `new-only`：仅搬运存量之后的新增内容；
@@ -45,7 +49,7 @@
 - `verify(job, stagingDir, ctx)`：校验产出主文件非空、封装完整并提取实际质量元数据
 
 **V1 首发适配器：`bilibili`**
-- **主力引擎**：本机 `BBDown`（强制优先拉取最高可用画质——严禁设置 4K 60fps 硬上限，原生支持 8K / 杜比视界 / HDR / Hi-Res / 同名 `.xml` 弹幕）；
+- **主力引擎**：本机 `BBDown`（强制优先拉取最高可用画质——严禁设置 4K 60fps 硬上限，原生支持 8K / 杜比视界 / HDR / Hi-Res / 同名 `.xml` 弹幕；v0.2.0 默认携带 `--force-replace-host false --allow-pcdn` 抗 CDN 403、自动过滤与 `.xml` 同名的弹幕 `.ass` 并兼容 Windows UTF-8/GBK 双解码）；
 - **兜底引擎**：`yt-dlp` + `ffmpeg`；
 - **支持源形态**：单视频 `BV`、公开收藏夹 `fav`、UP 主合集 `season`、旧版视频列表 `series`、以及 `up-keyword`（UP 主投稿 + 标题关键词过滤）。
 
@@ -60,7 +64,8 @@
 ### 3.5 与哈基信使（`agy-pulse`）双向零侵入协议
 
 - **信使 → 搬运工**：投递标准派单 JSON 至 `~/.agy-porter/inbox/<jobReqId>.json`（`agy-pulse` 端支持白名单源自动投递与气泡一键「交给搬运工」）。
-- **搬运工 → 信使**：遵循聚合不刷屏原则，仅在整批任务完工或出现 `awaiting_approval` 需人工放行时，通过带锁安全写回推一条摘要消息到 `~/.agy-pulse/`（兼容 `pulse_ingest` 数据格式）。
+- **搬运工 → 信使**：遵循聚合不刷屏原则，仅在整批任务完工、出现 `awaiting_approval` 需人工放行或触发磁盘余量不足安全停机时，通过带锁安全写回推一条摘要/告警消息到 `~/.agy-pulse/`（支持全链路透传 `pulseDataDir` 隔离，兼容 `pulse_ingest` 数据格式）。
+- **单轮结构化摘要（`scripts/worker.mjs --once [--json]`）**：单轮退出时稳定输出结构化 JSON（含 `processed` / `succeeded` / `failed` / `awaitingApproval` / `archivedCount` / `usedFallbackCount` / `archivedPaths` / `halted` / `haltReason`），便于外部定时编排脚本精准判断是否触发后续增量索引或补封。
 
 ## 4. 刻意暂缓项与预留接口
 

@@ -85,6 +85,9 @@ test('双盘只读存量认领防重下 + 全流程搬运归档 + 信使双向�
   const diskG = path.join(base, 'diskG');
   fs.mkdirSync(pulseDir, { recursive: true });
 
+  const realPulseMessages = path.join(os.homedir(), '.agy-pulse', 'messages.jsonl');
+  const beforeRealPulse = fs.statSync(realPulseMessages, { throwIfNoEntry: false });
+
   const existDir = path.join(diskF, 'B站 - up主合集', 'STN工作室', 'STN快报', 'SE08.5');
   fs.mkdirSync(existDir, { recursive: true });
   const existingVideo = path.join(existDir, '【STN快报第8.5季01】老视频.BV184DQBWEFh.37443078478.mp4');
@@ -160,13 +163,14 @@ test('双盘只读存量认领防重下 + 全流程搬运归档 + 信使双向�
       input: 'https://space.bilibili.com/1001/lists/2002?type=season',
       targetSubdir: 'B站 - up主合集/STN工作室/STN快报/SE08.5',
       dataDir,
+      pulseDataDir: pulseDir,
       fetchImpl: mockFetch,
     });
     assert.equal(enq.skippedAdopted, 1);
     assert.equal(enq.queued, 1);
     assert.equal(enq.jobs[0].bvid, 'BV1Q5dZBWEeD');
 
-    // 3. 模拟哈基信使投递派单到 inbox（带人工放行标记）
+    // 3. 模拟哈基信使投递派单到 inbox（带人工放行标记），严格隔离到临时 pulseDir
     dropInboxRequest(
       {
         input: 'https://www.bilibili.com/video/BV1M9ZFB8ESA',
@@ -175,25 +179,31 @@ test('双盘只读存量认领防重下 + 全流程搬运归档 + 信使双向�
       },
       { porterDataDir: dataDir }
     );
-    const inboxRes = await consumeInbox({ dataDir, fetchImpl: mockFetch });
+    const inboxRes = await consumeInbox({ dataDir, pulseDataDir: pulseDir, fetchImpl: mockFetch });
     assert.equal(inboxRes.ingested, 1);
     assert.equal(getQueueOverview(dataDir).counts.awaiting_approval, 1);
 
     // 审批放行
-    const approved = await approveJobs({ all: true, dataDir });
+    const approved = await approveJobs({ all: true, dataDir, pulseDataDir: pulseDir });
     assert.equal(approved.approved, 1);
 
-    // 4. 模拟 BBDown 拉取最高画质（验证绝不传 -q 限制画质，且通过临时 config-file 传递 Cookie 不暴露命令行）
+    // 4. 模拟 BBDown 拉取最高画质（验证绝不传 -q 限制画质，默认禁强换 host，且通过临时 config-file 传递 Cookie 不暴露命令行）
     const capturedArgs = [];
     const mockExec = async (_bin, args, opts) => {
       capturedArgs.push(args);
       assert.ok(!args.includes('-q'), '严禁硬编码画质上限 -q');
+      const hostIdx = args.indexOf('--force-replace-host');
+      assert.ok(hostIdx >= 0 && args[hostIdx + 1] === 'false', '应禁用强制替换失效镜像 host');
+      assert.ok(args.includes('--allow-pcdn'), '应允许回退 PCDN 防止 403');
       assert.ok(!args.some((a) => a.includes('supersecretcookie123')), 'Cookie 不得暴露在命令行参数中');
       const bvidMatch = /BV1[0-9A-Za-z]{9}/.exec(args[0]);
       const bvid = bvidMatch[0];
       const workDir = opts.cwd;
       fs.writeFileSync(path.join(workDir, `测试视频.${bvid}.999888777.mp4`), Buffer.alloc(8192, 7));
       fs.writeFileSync(path.join(workDir, `测试视频.${bvid}.999888777.xml`), '<i><d>danmaku</d></i>', 'utf8');
+      // 模拟 BBDown -dd 自动生成的同名弹幕 .ass（应被过滤）以及真正带语言后缀的外挂字幕（应保留）
+      fs.writeFileSync(path.join(workDir, `测试视频.${bvid}.999888777.ass`), '[Script Info]', 'utf8');
+      fs.writeFileSync(path.join(workDir, `测试视频.${bvid}.999888777.zh-CN.ass`), '[Script Info]', 'utf8');
       return { code: 0, stdout: '8K 超高清 混流完成', stderr: '' };
     };
 
@@ -213,6 +223,7 @@ test('双盘只读存量认领防重下 + 全流程搬运归档 + 信使双向�
       pulseDataDir: pulseDir,
       maxJobs: 5,
       skipDelay: true,
+      getFreeSpaceBytes: () => 500 * 1024 ** 3,
       execToolImpl: mockExec,
       probeImpl: mockProbe,
       toolsOverride: {
@@ -224,14 +235,20 @@ test('双盘只读存量认领防重下 + 全流程搬运归档 + 信使双向�
     });
 
     assert.equal(batch.done, 2);
+    assert.equal(batch.succeeded, 2);
+    assert.equal(batch.archivedCount, 2);
+    assert.equal(batch.usedFallbackCount, 0);
+    assert.equal(batch.archivedPaths.length, 2);
     assert.equal(batch.failed, 0);
     assert.equal(capturedArgs.length, 2);
 
-    // 验证扁平落盘至 G 盘 + 同名 xml + 集中索引 + 去重账本 + 信使回执
+    // 验证扁平落盘至 G 盘 + 同名 xml + 过滤同名弹幕 ass（保留 .zh-CN.ass 外挂字幕）+ 集中索引 + 去重账本 + 信使回执
     const outDir = path.join(diskG, 'B站 - up主合集', 'STN工作室', 'STN快报', 'SE08.5');
     const outFiles = fs.readdirSync(outDir);
     assert.ok(outFiles.some((f) => f.includes('BV1Q5dZBWEeD') && f.endsWith('.mp4')));
     assert.ok(outFiles.some((f) => f.includes('BV1Q5dZBWEeD') && f.endsWith('.xml')));
+    assert.ok(!outFiles.some((f) => f === '测试视频.BV1Q5dZBWEeD.999888777.ass'));
+    assert.ok(outFiles.some((f) => f === '测试视频.BV1Q5dZBWEeD.999888777.zh-CN.ass'));
     assert.ok(outFiles.includes('.porter-index.json'));
 
     const adoptedEntries = readAdopted(dataDir).entries;
@@ -239,8 +256,17 @@ test('双盘只读存量认领防重下 + 全流程搬运归档 + 信使双向�
     assert.equal(adoptedEntries['bilibili:video:BV1Q5dZBWEeD'].origin, 'downloaded');
 
     const pulseLines = fs.readFileSync(path.join(pulseDir, 'messages.jsonl'), 'utf8').trim().split(/\r?\n/);
-    assert.ok(pulseLines.length >= 1);
+    assert.ok(pulseLines.length >= 2, '临时 pulseDir 应同时收到待放行通知与批次入库回执');
+    assert.ok(pulseLines.some((l) => /等待人工放行/.test(l)));
     assert.match(pulseLines[pulseLines.length - 1], /本批入库 2 项/);
+
+    // 断言真实 ~/.agy-pulse/messages.jsonl 未被单测写入任何字节
+    const afterRealPulse = fs.statSync(realPulseMessages, { throwIfNoEntry: false });
+    assert.equal(Boolean(afterRealPulse), Boolean(beforeRealPulse));
+    if (beforeRealPulse && afterRealPulse) {
+      assert.equal(afterRealPulse.size, beforeRealPulse.size);
+      assert.equal(afterRealPulse.mtimeMs, beforeRealPulse.mtimeMs);
+    }
 
     // 验证订阅源增删 + 取消/重试/恢复僵尸任务
     const added = await addSourceRule(

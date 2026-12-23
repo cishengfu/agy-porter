@@ -1,6 +1,6 @@
 {
   "name": "agy-porter",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "license": "MIT",
   "description": "哈基搬运工（AGY Porter）：与哈基信使双层解耦的本地素材自动搬运、多盘存量认领防重下与个人图书馆规范入库执行中枢",
@@ -17,7 +17,8 @@
     "build:ui": "node scripts/build-ui.mjs",
     "install:plugin": "node scripts/install.mjs",
     "worker": "node scripts/worker.mjs",
-    "worker:once": "node scripts/worker.mjs --once"
+    "worker:once": "node scripts/worker.mjs --once",
+    "pipeline": "node scripts/pipeline.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

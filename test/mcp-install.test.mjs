@@ -13,9 +13,9 @@ function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function createMcpClient(dataDir) {
+function createMcpClient(dataDir, pulseDir) {
   const child = spawn(process.execPath, [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
-    env: { ...process.env, AGY_PORTER_HOME: dataDir },
+    env: { ...process.env, AGY_PORTER_HOME: dataDir, AGY_PULSE_HOME: pulseDir },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 
@@ -69,11 +69,13 @@ function createMcpClient(dataDir) {
 test('MCP Server 完整 JSON-RPC 握手、侧边栏 HTML 资源与凭据脱敏防护', async () => {
   const base = makeTempDir('agy-porter-mcp-');
   const dataDir = path.join(base, 'home');
+  const pulseDir = path.join(base, 'pulse');
   const scanDir = path.join(base, 'videos');
+  fs.mkdirSync(pulseDir, { recursive: true });
   fs.mkdirSync(scanDir, { recursive: true });
   fs.writeFileSync(path.join(scanDir, '测试视频.BV184DQBWEFh.123456.mp4'), Buffer.alloc(2048, 2));
 
-  const client = createMcpClient(dataDir);
+  const client = createMcpClient(dataDir, pulseDir);
   try {
     const init = await client.call('initialize', { protocolVersion: '2024-11-05' });
     assert.equal(init.result.serverInfo.name, 'agy-porter');
@@ -90,17 +92,29 @@ test('MCP Server 完整 JSON-RPC 握手、侧边栏 HTML 资源与凭据脱敏�
     assert.match(html, /哈基搬运工 · AGY Porter/);
     assert.ok(Buffer.byteLength(html, 'utf8') < 120 * 1024);
 
-    // 写入 Cookie 后确认 MCP 输出绝不泄露明文
+    // 写入 Cookie + 磁盘阈值与备用溢流目录后，确认 MCP 输出绝不泄露明文且配置生效
+    const overflowDir = path.join(base, 'overflow-videos');
+    fs.mkdirSync(overflowDir, { recursive: true });
     const cfgRes = await client.call('tools/call', {
       name: 'porter_ui_config',
       arguments: {
         scanRoots: [scanDir],
         writeRoot: scanDir,
+        minFreeSpaceGb: 120,
+        fallbackWriteRoots: [overflowDir],
         bilibiliCookie: 'SESSDATA=ultra_secret_mcp_cookie_999',
       },
     });
     assert.ok(!JSON.stringify(cfgRes).includes('ultra_secret_mcp_cookie_999'));
     assert.equal(cfgRes.result.structuredContent.config.credentials.hasBilibiliCookie, true);
+    assert.equal(cfgRes.result.structuredContent.config.minFreeSpaceGb, 120);
+    assert.deepEqual(cfgRes.result.structuredContent.config.fallbackWriteRoots, [overflowDir]);
+
+    // porter_status 展示磁盘安全阈值与备用溢流目录
+    const statusRes = await client.call('tools/call', { name: 'porter_status', arguments: {} });
+    const statusText = statusRes.result.content[0].text;
+    assert.match(statusText, /磁盘余量安全阈值：120 GB/);
+    assert.ok(statusText.includes(overflowDir));
 
     // 通过 MCP 调用存量认领
     const adoptRes = await client.call('tools/call', {

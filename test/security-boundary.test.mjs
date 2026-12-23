@@ -150,8 +150,10 @@ test('3. Windows 保留字/超长路径保留扩展名与弹幕同名配对 + ta
 
   // writeRoot 下子目录若被篡改为符号链接/Junction，processNextJob 必须拦截
   const dataDir = path.join(base, 'data');
+  const pulseDir = path.join(base, 'pulse');
   const writeRoot = path.join(base, 'library');
   const outsideDir = path.join(base, 'outside');
+  fs.mkdirSync(pulseDir, { recursive: true });
   fs.mkdirSync(writeRoot, { recursive: true });
   fs.mkdirSync(outsideDir, { recursive: true });
   ensureStore(dataDir);
@@ -182,6 +184,8 @@ test('3. Windows 保留字/超长路径保留扩展名与弹幕同名配对 + ta
     );
     const step = await processNextJob({
       dataDir,
+      pulseDataDir: pulseDir,
+      getFreeSpaceBytes: () => 500 * 1024 ** 3,
       execToolImpl: async (_bin, _args, opts) => {
         fs.writeFileSync(path.join(opts.cwd, '逃逸测试.BV184DQBWEFh.12345.mp4'), Buffer.alloc(2048, 1));
         return { code: 0, stdout: 'ok', stderr: '' };
@@ -274,12 +278,14 @@ test('5. MCP Server 1 MiB 超大帧截断恢复、非法参数拦截与含引号
   const base = makeTempDir('agy-porter-mcpsec-');
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const dataDir = path.join(base, 'home');
+  const pulseDir = path.join(base, 'pulse');
+  fs.mkdirSync(pulseDir, { recursive: true });
   ensureStore(dataDir);
   // 故意存入含双引号与反斜杠的敏感密钥，测试 JSON 序列化下仍能无损脱敏且不破坏 JSON 结构
   saveSecrets({ bilibiliCookie: 'SESSDATA=abc"def\\ghi12345' }, dataDir);
 
   const child = spawn(process.execPath, [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
-    env: { ...process.env, AGY_PORTER_HOME: dataDir },
+    env: { ...process.env, AGY_PORTER_HOME: dataDir, AGY_PULSE_HOME: pulseDir },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   t.after(() => {

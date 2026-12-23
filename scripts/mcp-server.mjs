@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { adoptExistingRoots } from '../lib/adopt.mjs';
 import { listAdapters } from '../lib/adapters/index.mjs';
+import { formatBytesHuman, inspectWriteRootsSpace } from '../lib/disk.mjs';
 import {
   addSourceRule,
   approveJobs,
@@ -47,7 +48,7 @@ const PKG_VERSION = (() => {
       // 安装态仅携带 plugin.json
     }
   }
-  return '0.1.0';
+  return '0.2.0';
 })();
 
 const SERVER_INFO = {
@@ -182,7 +183,11 @@ const TOOLS = [
         targetSubdir: { type: 'string', description: 'add 时的落盘相对子目录。' },
         mode: { type: 'string', enum: ['fill-missing', 'latest-n', 'new-only'] },
         autoApprove: { type: 'boolean' },
-        configPatch: { type: 'object', description: 'set_config 时传入的非敏感配置补丁（如 scanRoots / writeRoot）。' },
+        configPatch: {
+          type: 'object',
+          description:
+            'set_config 时传入的非敏感配置补丁（如 scanRoots / writeRoot / minFreeSpaceGb / fallbackWriteRoots）。',
+        },
       },
       required: ['action'],
     },
@@ -269,6 +274,8 @@ const TOOLS = [
       properties: {
         scanRoots: { type: 'array', items: { type: 'string' } },
         writeRoot: { type: 'string' },
+        minFreeSpaceGb: { type: 'number' },
+        fallbackWriteRoots: { type: 'array', items: { type: 'string' } },
         defaultSeriesRoot: { type: 'string' },
         writeSidecarIndex: { type: 'boolean' },
         bilibili: { type: 'object' },
@@ -281,11 +288,12 @@ const TOOLS = [
   },
 ];
 
-function buildUiSnapshot(dataDir) {
+async function buildUiSnapshot(dataDir) {
   const overview = getQueueOverview(dataDir);
   const config = getPublicConfig(dataDir);
   const tools = detectMediaTools(config.bilibili);
   const adopted = readAdopted(dataDir);
+  const diskSpace = await inspectWriteRootsSpace(config);
 
   const seriesCounts = new Map();
   for (const entry of Object.values(adopted.entries)) {
@@ -309,6 +317,7 @@ function buildUiSnapshot(dataDir) {
     adoptedTopSeries,
     adapters: listAdapters(),
     tools,
+    diskSpace,
     config,
     workerCommand: `node "${path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'worker.mjs')}" --data-dir "${overview.dataDir}"`,
   };
@@ -345,9 +354,10 @@ function sanitizeOutput(result, secrets) {
 
 async function handleToolCall(name, args = {}) {
   const dataDir = ensureStore();
+  const pulseDataDir = process.env.AGY_PULSE_HOME?.trim() || undefined;
 
   if (name === 'porter_open') {
-    const snap = buildUiSnapshot(dataDir);
+    const snap = await buildUiSnapshot(dataDir);
     const payload = { ...snap, initialView: args.view || 'queue' };
     return appResult(
       `已打开哈基搬运工控制台（排队 ${snap.counts.pending} / 待放行 ${snap.counts.awaiting_approval} / 已入库 ${snap.counts.done} / 存量已认领 ${snap.totalAdopted}）。`,
@@ -356,13 +366,32 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === 'porter_status') {
-    const snap = buildUiSnapshot(dataDir);
+    const snap = await buildUiSnapshot(dataDir);
+    const primaryDisk = snap.diskSpace?.roots?.find((r) => !r.isFallback);
+    const fallbackDisks = (snap.diskSpace?.roots || []).filter((r) => r.isFallback);
+    const formatDiskHint = (entry) => {
+      if (!entry) return '';
+      if (!entry.accessible) return `（不可访问：${entry.error}）`;
+      const warn = snap.diskSpace.thresholdEnabled && !entry.sufficient ? '，低于阈值' : '';
+      return `（剩余 ${formatBytesHuman(entry.freeBytes)}${warn}）`;
+    };
+    const fallbackSummary =
+      fallbackDisks.length > 0
+        ? fallbackDisks.map((d) => `${d.root}${formatDiskHint(d)}`).join(' ; ')
+        : snap.config.fallbackWriteRoots.length > 0
+          ? snap.config.fallbackWriteRoots.join(' ; ')
+          : '（未配置）';
+    const thresholdText =
+      snap.config.minFreeSpaceGb > 0 ? `${snap.config.minFreeSpaceGb} GB` : '已关闭（0 GB）';
+
     const lines = [
       `数据目录：${snap.dataDir}`,
       `队列状态：排队 ${snap.counts.pending}｜待放行 ${snap.counts.awaiting_approval}｜进行中 ${snap.counts.downloading + snap.counts.verifying + snap.counts.archiving}｜已入库 ${snap.counts.done}｜失败 ${snap.counts.failed}`,
       `存量已认领：${snap.totalAdopted} 条（防重下生效中）`,
       `外部工具：BBDown=${snap.tools.bbdown.available ? '就绪' : '未装'}｜yt-dlp=${snap.tools.ytdlp.available ? '就绪' : '未装'}｜ffmpeg=${snap.tools.ffmpeg.available ? '就绪' : '未装'}`,
-      `落盘根目录：${snap.config.writeRoot || '（尚未配置）'}`,
+      `落盘根目录：${snap.config.writeRoot ? `${snap.config.writeRoot}${formatDiskHint(primaryDisk)}` : '（尚未配置）'}`,
+      `磁盘余量安全阈值：${thresholdText}`,
+      `备用溢流根目录：${fallbackSummary}`,
       `存量扫描根目录：${snap.config.scanRoots.length ? snap.config.scanRoots.join(' ; ') : '（尚未配置）'}`,
     ];
     return textResult(lines.join('\n'));
@@ -382,6 +411,7 @@ async function handleToolCall(name, args = {}) {
       autoApprove: args.autoApprove,
       dryRun: Boolean(args.dryRun),
       dataDir,
+      pulseDataDir,
     });
     return textResult(JSON.stringify(res, null, 2));
   }
@@ -397,7 +427,9 @@ async function handleToolCall(name, args = {}) {
 
   if (name === 'porter_approve') {
     if (args.action === 'approve') {
-      return textResult(JSON.stringify(await approveJobs({ jobIds: args.jobIds, all: args.all, dataDir })));
+      return textResult(
+        JSON.stringify(await approveJobs({ jobIds: args.jobIds, all: args.all, dataDir, pulseDataDir }))
+      );
     }
     if (args.action === 'retry') {
       return textResult(JSON.stringify(await retryFailedJobs({ jobIds: args.jobIds, all: args.all, dataDir })));
@@ -413,10 +445,10 @@ async function handleToolCall(name, args = {}) {
 
   if (name === 'porter_run') {
     if (args.consumeInboxOnly) {
-      return textResult(JSON.stringify(await consumeInbox({ dataDir }), null, 2));
+      return textResult(JSON.stringify(await consumeInbox({ dataDir, pulseDataDir }), null, 2));
     }
     const maxJobs = Math.max(1, Math.min(50, Number(args.maxJobs) || 5));
-    const res = await runQueueBatch({ dataDir, maxJobs });
+    const res = await runQueueBatch({ dataDir, pulseDataDir, maxJobs });
     return textResult(JSON.stringify(res, null, 2));
   }
 
@@ -462,6 +494,7 @@ async function handleToolCall(name, args = {}) {
             autoApprove: src.autoApprove,
             origin: `source:${src.label}`,
             dataDir,
+            pulseDataDir,
           });
           summary.push({ label: src.label, queued: r.queued, skippedAdopted: r.skippedAdopted });
         } catch (err) {
@@ -478,7 +511,7 @@ async function handleToolCall(name, args = {}) {
 
   // ===== UI 专用工具 =====
   if (name === 'porter_ui_snapshot') {
-    const snap = buildUiSnapshot(dataDir);
+    const snap = await buildUiSnapshot(dataDir);
     return appResult(JSON.stringify(snap), snap);
   }
 
@@ -496,22 +529,29 @@ async function handleToolCall(name, args = {}) {
           autoApprove: args.autoApprove !== false,
           dryRun: Boolean(args.dryRun),
           dataDir,
+          pulseDataDir,
         })
       );
     }
-    const snap = buildUiSnapshot(dataDir);
+    const snap = await buildUiSnapshot(dataDir);
     const payload = { ...snap, enqueueResults: results };
     return appResult(JSON.stringify(payload), payload);
   }
 
   if (name === 'porter_ui_job_action') {
     let opResult = {};
-    if (args.action === 'approve') opResult = await approveJobs({ jobIds: args.jobIds, all: args.all, dataDir });
-    else if (args.action === 'retry') opResult = await retryFailedJobs({ jobIds: args.jobIds, all: args.all, dataDir });
-    else if (args.action === 'cancel') opResult = await cancelJobs({ jobIds: args.jobIds || [], dataDir });
-    else if (args.action === 'recover') opResult = await recoverStaleJobs(dataDir);
-    else throw new PublicError('不支持的队列操作。');
-    const snap = buildUiSnapshot(dataDir);
+    if (args.action === 'approve') {
+      opResult = await approveJobs({ jobIds: args.jobIds, all: args.all, dataDir, pulseDataDir });
+    } else if (args.action === 'retry') {
+      opResult = await retryFailedJobs({ jobIds: args.jobIds, all: args.all, dataDir });
+    } else if (args.action === 'cancel') {
+      opResult = await cancelJobs({ jobIds: args.jobIds || [], dataDir });
+    } else if (args.action === 'recover') {
+      opResult = await recoverStaleJobs(dataDir);
+    } else {
+      throw new PublicError('不支持的队列操作。');
+    }
+    const snap = await buildUiSnapshot(dataDir);
     const payload = { ...snap, opResult };
     return appResult(JSON.stringify(payload), payload);
   }
@@ -522,16 +562,20 @@ async function handleToolCall(name, args = {}) {
       dryRun: Boolean(args.dryRun),
       dataDir,
     });
-    const snap = buildUiSnapshot(dataDir);
+    const snap = await buildUiSnapshot(dataDir);
     const payload = { ...snap, adoptResult };
     return appResult(JSON.stringify(payload), payload);
   }
 
   if (name === 'porter_ui_run') {
     const runResult = args.consumeInboxOnly
-      ? await consumeInbox({ dataDir })
-      : await runQueueBatch({ dataDir, maxJobs: Math.max(1, Math.min(20, Number(args.maxJobs) || 3)) });
-    const snap = buildUiSnapshot(dataDir);
+      ? await consumeInbox({ dataDir, pulseDataDir })
+      : await runQueueBatch({
+          dataDir,
+          pulseDataDir,
+          maxJobs: Math.max(1, Math.min(20, Number(args.maxJobs) || 3)),
+        });
+    const snap = await buildUiSnapshot(dataDir);
     const payload = { ...snap, runResult };
     return appResult(JSON.stringify(payload), payload);
   }
@@ -557,6 +601,7 @@ async function handleToolCall(name, args = {}) {
             autoApprove: src.autoApprove,
             origin: `source:${src.label}`,
             dataDir,
+            pulseDataDir,
           });
           summary.push({ label: src.label, queued: r.queued, skippedAdopted: r.skippedAdopted });
         } catch (err) {
@@ -570,7 +615,7 @@ async function handleToolCall(name, args = {}) {
     } else {
       throw new PublicError('不支持的追更源操作。');
     }
-    const snap = buildUiSnapshot(dataDir);
+    const snap = await buildUiSnapshot(dataDir);
     const payload = { ...snap, sourceResult };
     return appResult(JSON.stringify(payload), payload);
   }
@@ -579,6 +624,8 @@ async function handleToolCall(name, args = {}) {
     const patch = {};
     if (Array.isArray(args.scanRoots)) patch.scanRoots = args.scanRoots;
     if (typeof args.writeRoot === 'string') patch.writeRoot = args.writeRoot;
+    if (Object.hasOwn(args, 'minFreeSpaceGb')) patch.minFreeSpaceGb = args.minFreeSpaceGb;
+    if (Array.isArray(args.fallbackWriteRoots)) patch.fallbackWriteRoots = args.fallbackWriteRoots;
     if (typeof args.defaultSeriesRoot === 'string') patch.defaultSeriesRoot = args.defaultSeriesRoot;
     if (typeof args.writeSidecarIndex === 'boolean') patch.writeSidecarIndex = args.writeSidecarIndex;
     if (args.bilibili && typeof args.bilibili === 'object' && !Array.isArray(args.bilibili)) patch.bilibili = args.bilibili;
@@ -589,7 +636,7 @@ async function handleToolCall(name, args = {}) {
     } else if (typeof args.bilibiliCookie === 'string' && args.bilibiliCookie.trim()) {
       saveSecrets({ bilibiliCookie: args.bilibiliCookie.trim() }, dataDir);
     }
-    const snap = buildUiSnapshot(dataDir);
+    const snap = await buildUiSnapshot(dataDir);
     return appResult(JSON.stringify(snap), snap);
   }
 

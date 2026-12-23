@@ -1,54 +1,110 @@
 #!/usr/bin/env node
-import { runQueueBatch } from '../lib/queue.mjs';
-import { ensureStore, formatLocalIso, getDataDir, readConfig, saveState } from '../lib/store.mjs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getQueueOverview, runQueueBatch } from '../lib/queue.mjs';
+import { redactSecrets } from '../lib/redact.mjs';
+import { ensureStore, formatLocalIso, getDataDir, readConfig, readSecrets, saveState } from '../lib/store.mjs';
 
-function parseArgs(argv) {
+export function parseWorkerArgs(argv) {
   let once = false;
+  let json = false;
   let maxJobs = 50;
   let dataDir = '';
+  let pulseDataDir = '';
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--once') {
       once = true;
+    } else if (arg === '--json') {
+      json = true;
     } else if (arg === '--max-jobs' && argv[i + 1]) {
       maxJobs = Math.max(1, Number(argv[++i]) || 50);
     } else if (arg === '--data-dir' && argv[i + 1]) {
       dataDir = argv[++i];
+    } else if ((arg === '--pulse-dir' || arg === '--pulse-data-dir') && argv[i + 1]) {
+      pulseDataDir = argv[++i];
     }
   }
-  return { once, maxJobs, dataDir };
+  return { once, json, maxJobs, dataDir, pulseDataDir };
+}
+
+export function buildWorkerSummaryPayload(dataDir, summary, opts = {}) {
+  const overview = summary ? null : getQueueOverview(dataDir);
+  return {
+    ok: opts.ok !== false,
+    mode: opts.once ? 'once' : 'daemon',
+    dataDir: getDataDir(dataDir),
+    inboxProcessed: summary?.inbox?.processedRequests ?? 0,
+    inboxIngested: summary?.inbox?.ingested ?? 0,
+    processed: summary?.processed ?? 0,
+    succeeded: summary?.succeeded ?? summary?.done ?? 0,
+    done: summary?.done ?? summary?.succeeded ?? 0,
+    failed: summary?.failed ?? 0,
+    awaitingApproval: summary?.awaitingApproval ?? overview?.counts?.awaiting_approval ?? 0,
+    pendingRemaining: summary?.pendingRemaining ?? overview?.counts?.pending ?? 0,
+    archivedCount: summary?.archivedCount ?? summary?.done ?? 0,
+    usedFallbackCount: summary?.usedFallbackCount ?? 0,
+    archivedPaths: Array.isArray(summary?.archivedPaths) ? summary.archivedPaths : [],
+    halted: Boolean(summary?.halted),
+    haltReason: summary?.haltReason || '',
+    error: opts.error ? redactSecrets(String(opts.error)) : '',
+    finishedAt: formatLocalIso(),
+  };
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
+  const args = parseWorkerArgs(process.argv.slice(2));
   const dataDir = ensureStore(args.dataDir || undefined);
+  const pulseDataDir = args.pulseDataDir || undefined;
   const controller = new AbortController();
+  const log = (line) => {
+    if (args.json) {
+      process.stderr.write(`${line}\n`);
+    } else {
+      console.log(line);
+    }
+  };
 
   const stop = () => {
-    console.log('[agy-porter:worker] 收到退出信号，正在优雅收尾...');
+    log('[agy-porter:worker] 收到退出信号，正在优雅收尾...');
     controller.abort();
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 
-  console.log(`[agy-porter:worker] 独立搬运引擎已启动（数据目录：${getDataDir(dataDir)}，模式：${args.once ? '单轮清空' : '守护轮询'}）`);
+  log(
+    `[agy-porter:worker] 独立搬运引擎已启动（数据目录：${getDataDir(dataDir)}，模式：${args.once ? '单轮清空' : '守护轮询'}）`
+  );
+
+  let lastSummary = null;
+  let lastErr = '';
 
   do {
     saveState({ workerPid: process.pid, workerHeartbeatAt: formatLocalIso() }, dataDir);
     try {
-      const summary = await runQueueBatch({
+      lastSummary = await runQueueBatch({
         dataDir,
+        pulseDataDir,
         maxJobs: args.maxJobs,
         signal: controller.signal,
       });
-      if (summary.processed > 0 || summary.inbox.processedRequests > 0) {
-        console.log(
-          `[agy-porter:worker] 本轮处理 inbox=${summary.inbox.processedRequests}，搬运=${summary.processed}（成功 ${summary.done} / 失败 ${summary.failed}）`
+      lastErr = '';
+      if (lastSummary.processed > 0 || lastSummary.inbox.processedRequests > 0 || lastSummary.halted) {
+        log(
+          `[agy-porter:worker] 本轮处理 inbox=${lastSummary.inbox.processedRequests}，搬运=${lastSummary.processed}（成功 ${lastSummary.succeeded} / 失败 ${lastSummary.failed} / 溢流 ${lastSummary.usedFallbackCount}${lastSummary.halted ? ` / 安全停机:${lastSummary.haltReason}` : ''}）`
         );
       }
     } catch (err) {
-      console.error(`[agy-porter:worker] 本轮异常：${err?.message || err}`);
+      let explicit = [];
+      try {
+        const s = readSecrets(dataDir);
+        if (s.bilibiliCookie) explicit = [s.bilibiliCookie];
+      } catch {
+        // 忽略读取凭据异常
+      }
+      lastErr = redactSecrets(err?.message || String(err), explicit);
+      console.error(`[agy-porter:worker] 本轮异常：${lastErr}`);
     }
 
     if (args.once || controller.signal.aborted) break;
@@ -67,10 +123,29 @@ async function main() {
     });
   } while (!controller.signal.aborted);
 
-  console.log('[agy-porter:worker] 已安全退出。');
+  if (args.once) {
+    const payload = buildWorkerSummaryPayload(dataDir, lastSummary, {
+      once: true,
+      ok: !lastErr,
+      error: lastErr,
+    });
+    if (args.json) {
+      process.stdout.write(`${JSON.stringify(payload)}\n`);
+    } else {
+      console.log(`PORTER_SUMMARY_JSON=${JSON.stringify(payload)}`);
+    }
+    if (lastErr) {
+      process.exitCode = 1;
+    }
+  }
+
+  log('[agy-porter:worker] 已安全退出。');
 }
 
-main().catch((err) => {
-  console.error('[agy-porter:worker] 致命错误：', err?.message || err);
-  process.exit(1);
-});
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((err) => {
+    console.error('[agy-porter:worker] 致命错误：', redactSecrets(err?.message || String(err)));
+    process.exit(1);
+  });
+}
