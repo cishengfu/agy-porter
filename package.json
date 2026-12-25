@@ -1,6 +1,6 @@
 {
   "name": "agy-porter",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "license": "MIT",
   "description": "哈基搬运工（AGY Porter）：与哈基信使双层解耦的本地素材自动搬运、多盘存量认领防重下与个人图书馆规范入库执行中枢",

@@ -3,7 +3,7 @@
   <h1>哈基搬运工 · AGY Porter</h1>
   <p>与哈基信使双层解耦的本地素材自动搬运、多盘存量认领防重下与个人图书馆规范入库执行中枢</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.2.0-263f5c?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.2.1-263f5c?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/worker-headless-blue?style=flat-square" alt="headless-worker" />
@@ -26,7 +26,8 @@
 - **V1 首发 B 站适配器（绝不设 4K 60fps 硬上限）**
   - 主力调度本机 **`BBDown`**（默认拉取最高可用画质，支持 8K / 杜比视界 / HDR / Hi-Res 与同名 `.xml` 弹幕；内置 `--force-replace-host false --allow-pcdn` 抗 CDN 403、同名弹幕 `.ass` 自动去重与 Windows UTF-8/GBK 双解码防乱码），缺失时自动回退 `yt-dlp` + `ffmpeg`；
   - 支持单视频 `BV`、公开收藏夹 `fav`、UP 主合集 `season`、旧版视频列表 `series` 及 `up:<mid>:<keyword>` 关键词筛选；
-  - 默认采用清爽的同系列扁平目录（`<标题>.<BVID>.<CID>.mp4` + 同名 `.xml` 弹幕），所有下载先在独立暂存区完成并经 `ffprobe` 校验后再跨盘原子移入目标库。
+  - 默认采用清爽的同系列扁平目录（`<标题>.<BVID>.<CID>.mp4` + 同名 `.xml` 弹幕），所有下载先在独立暂存区完成并经 `ffprobe` 校验后再跨盘原子移入目标库；
+  - 内置通用「跨盘自动续号」识别（`lib/naming.mjs`）：入库前跨 `scanRoots + writeRoot + fallbackWriteRoots` 只读识别目标系列目录既有序号风格（支持 `01.`、`001_`、`01_`、`1.` 等），无编号目录严格维持零前缀，且完整保留操作系统允许的原有标题符号。
 - **与哈基信使零侵入双向联动**
   - 自动消费 `~/.agy-porter/inbox/` 派单（支持信使白名单自动入队与气泡一键搬运）；
   - 整批完工、主盘溢流、磁盘不足停机或出现需人工放行阻塞时，聚合回推一条精简通知到 `~/.agy-pulse/`（支持全链路透传 `pulseDataDir` 隔离防串台），绝不单条刷屏。
