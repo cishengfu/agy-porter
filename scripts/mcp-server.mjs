@@ -24,6 +24,7 @@ import {
   getPublicConfig,
   readAdopted,
   readConfig,
+  readDiskAlertState,
   readSecrets,
   saveConfig,
   saveSecrets,
@@ -48,7 +49,7 @@ const PKG_VERSION = (() => {
       // 安装态仅携带 plugin.json
     }
   }
-  return '0.2.0';
+  return '0.3.0';
 })();
 
 const SERVER_INFO = {
@@ -186,7 +187,7 @@ const TOOLS = [
         configPatch: {
           type: 'object',
           description:
-            'set_config 时传入的非敏感配置补丁（如 scanRoots / writeRoot / minFreeSpaceGb / fallbackWriteRoots）。',
+            'set_config 时传入的非敏感配置补丁（如 scanRoots / writeRoot / minFreeSpaceGb / allDisksLowThresholdGb / fallbackWriteRoots）。',
         },
       },
       required: ['action'],
@@ -275,6 +276,7 @@ const TOOLS = [
         scanRoots: { type: 'array', items: { type: 'string' } },
         writeRoot: { type: 'string' },
         minFreeSpaceGb: { type: 'number' },
+        allDisksLowThresholdGb: { type: ['number', 'null'] },
         fallbackWriteRoots: { type: 'array', items: { type: 'string' } },
         defaultSeriesRoot: { type: 'string' },
         writeSidecarIndex: { type: 'boolean' },
@@ -294,6 +296,7 @@ async function buildUiSnapshot(dataDir) {
   const tools = detectMediaTools(config.bilibili);
   const adopted = readAdopted(dataDir);
   const diskSpace = await inspectWriteRootsSpace(config);
+  const diskAlertState = readDiskAlertState(dataDir);
 
   const seriesCounts = new Map();
   for (const entry of Object.values(adopted.entries)) {
@@ -318,6 +321,7 @@ async function buildUiSnapshot(dataDir) {
     adapters: listAdapters(),
     tools,
     diskSpace,
+    diskAlertState,
     config,
     workerCommand: `node "${path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'worker.mjs')}" --data-dir "${overview.dataDir}"`,
   };
@@ -383,6 +387,15 @@ async function handleToolCall(name, args = {}) {
           : '（未配置）';
     const thresholdText =
       snap.config.minFreeSpaceGb > 0 ? `${snap.config.minFreeSpaceGb} GB` : '已关闭（0 GB）';
+    const allDisksThresholdText =
+      snap.config.allDisksLowThresholdGb !== null && snap.config.allDisksLowThresholdGb !== undefined
+        ? snap.config.allDisksLowThresholdGb > 0
+          ? `${snap.config.allDisksLowThresholdGb} GB`
+          : '已关闭（0 GB）'
+        : `跟随 minFreeSpaceGb（${snap.diskSpace.allDisksLowThresholdGb > 0 ? `${snap.diskSpace.allDisksLowThresholdGb} GB` : '已关闭'}）`;
+    const allDisksBanner = snap.diskSpace?.allDisksLow
+      ? `⚠️ 全盘余量预警：已触发（全部写入盘均低于 ${snap.diskSpace.allDisksLowThresholdGb} GB，搬运已自动暂停）`
+      : '全盘余量预警：正常';
 
     const lines = [
       `数据目录：${snap.dataDir}`,
@@ -390,7 +403,8 @@ async function handleToolCall(name, args = {}) {
       `存量已认领：${snap.totalAdopted} 条（防重下生效中）`,
       `外部工具：BBDown=${snap.tools.bbdown.available ? '就绪' : '未装'}｜yt-dlp=${snap.tools.ytdlp.available ? '就绪' : '未装'}｜ffmpeg=${snap.tools.ffmpeg.available ? '就绪' : '未装'}`,
       `落盘根目录：${snap.config.writeRoot ? `${snap.config.writeRoot}${formatDiskHint(primaryDisk)}` : '（尚未配置）'}`,
-      `磁盘余量安全阈值：${thresholdText}`,
+      `磁盘余量安全阈值：${thresholdText}｜全盘总预警线：${allDisksThresholdText}`,
+      allDisksBanner,
       `备用溢流根目录：${fallbackSummary}`,
       `存量扫描根目录：${snap.config.scanRoots.length ? snap.config.scanRoots.join(' ; ') : '（尚未配置）'}`,
     ];
@@ -625,6 +639,7 @@ async function handleToolCall(name, args = {}) {
     if (Array.isArray(args.scanRoots)) patch.scanRoots = args.scanRoots;
     if (typeof args.writeRoot === 'string') patch.writeRoot = args.writeRoot;
     if (Object.hasOwn(args, 'minFreeSpaceGb')) patch.minFreeSpaceGb = args.minFreeSpaceGb;
+    if (Object.hasOwn(args, 'allDisksLowThresholdGb')) patch.allDisksLowThresholdGb = args.allDisksLowThresholdGb;
     if (Array.isArray(args.fallbackWriteRoots)) patch.fallbackWriteRoots = args.fallbackWriteRoots;
     if (typeof args.defaultSeriesRoot === 'string') patch.defaultSeriesRoot = args.defaultSeriesRoot;
     if (typeof args.writeSidecarIndex === 'boolean') patch.writeSidecarIndex = args.writeSidecarIndex;

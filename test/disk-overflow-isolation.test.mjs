@@ -420,7 +420,7 @@ test('主盘与首个备用盘均不足时自动顺延至第二个备用盘', as
   assertRealPulseUntouched(realBefore);
 });
 
-test('两道安全门禁全盘不足：预检不白下流量停机 + 入库前复检保留 staging 产物不丢弃并推空间告警', async (t) => {
+test('两道安全门禁全盘不足：预检不白下流量安全暂停不标 failed + 入库前复检保留 staging 产物且不标 failed 并推节流空间告警', async (t) => {
   const realBefore = readRealPulseSnapshot();
   const base = makeTempDir('agy-porter-full-');
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -443,7 +443,7 @@ test('两道安全门禁全盘不足：预检不白下流量停机 + 入库前�
     dataDir
   );
 
-  // 门禁 1：下载前预检发现主盘与全部备用盘均不足，立即停机且不调用下载工具，第二条任务不会被连带打坏
+  // 门禁 1：下载前预检发现主盘与全部备用盘均不足，立即安全暂停且不调用下载工具，所有排队任务保持 pending 绝不标 failed
   seedPendingJobs(dataDir, [
     { id: 'job-gate1-a', bvid: 'BV184DQBWEFh', title: '预检拦截任务A' },
     { id: 'job-gate1-b', bvid: 'BV1Q5dZBWEeD', title: '后续排队任务B' },
@@ -459,28 +459,32 @@ test('两道安全门禁全盘不足：预检不白下流量停机 + 入库前�
     toolsOverride: makeMockTools(),
   });
   assert.equal(mockExecGate1.calls.length, 0, '门禁 1 拦截后严禁启动下载浪费流量');
+  assert.equal(batchGate1.paused, true);
+  assert.equal(batchGate1.pausedReason, 'all_disks_low');
+  assert.equal(batchGate1.allDisksLow, true);
   assert.equal(batchGate1.halted, true);
-  assert.equal(batchGate1.haltReason, 'INSUFFICIENT_DISK_SPACE');
-  assert.equal(batchGate1.processed, 1, '安全停机后应立即终止本批，避免无限重试或连环报错');
-  assert.equal(batchGate1.failed, 1);
-  assert.equal(batchGate1.pendingRemaining, 1, '第二条任务仍完好停在 pending');
+  assert.equal(batchGate1.processed, 0);
+  assert.equal(batchGate1.failed, 0, '全盘不足暂停绝不可把排队任务标为永久 failed');
+  assert.equal(batchGate1.pendingRemaining, 2, '全部排队任务应完好保留在 pending 待恢复');
   const gate1Job = readJobs(dataDir).items.find((j) => j.id === 'job-gate1-a');
-  assert.equal(gate1Job.status, 'failed');
-  assert.equal(gate1Job.errorCode, 'INSUFFICIENT_DISK_SPACE');
+  assert.equal(gate1Job.status, 'pending');
 
-  // 门禁 2：下载前看似刚好满足阈值（200 GB），下载完成后计算产物字节数（64 KB）导致全部盘不足 → 保留 staging 产物！
+  // 门禁 2：下载前刚好满足阈值（200 GB），下载完成后计算产物字节数（64 KB）导致全部盘不足 → 保留 staging 产物且还原 pending！
   seedPendingJobs(dataDir, [{ id: 'job-gate2', bvid: 'BV1M9ZFB8ESA', title: '复检保留暂存任务' }]);
   const mockExecGate2 = makeMockExec(64 * 1024);
   const stepGate2 = await processNextJob({
     dataDir,
     pulseDataDir: pulseDir,
+    alertCooldownMs: 0,
     getFreeSpaceBytes: () => 200 * GB_BYTES,
     execToolImpl: mockExecGate2.fn,
     probeImpl: makeMockProbe(),
     toolsOverride: makeMockTools(),
   });
   assert.equal(mockExecGate2.calls.length, 1);
-  assert.equal(stepGate2.status, 'failed');
+  assert.equal(stepGate2.paused, true);
+  assert.equal(stepGate2.pausedReason, 'all_disks_low');
+  assert.equal(stepGate2.status, 'paused');
   assert.equal(stepGate2.errorCode, 'INSUFFICIENT_DISK_SPACE');
   assert.equal(stepGate2.haltBatch, true);
   assert.equal(stepGate2.stagingPreserved, true);
@@ -490,17 +494,20 @@ test('两道安全门禁全盘不足：预检不白下流量停机 + 入库前�
   assert.ok(stagedFiles.some((f) => f.includes('BV1M9ZFB8ESA') && f.endsWith('.xml')), 'staging 弹幕产物必须完好无损');
   assert.equal(fs.readdirSync(primaryRoot).length, 0);
   assert.equal(fs.readdirSync(fallback1).length, 0);
+  const gate2Job = readJobs(dataDir).items.find((j) => j.id === 'job-gate2');
+  assert.equal(gate2Job.status, 'pending', '门禁 2 暂停后任务应安全还原回 pending 待恢复');
+  assert.equal(gate2Job.stagingDir, stepGate2.stagingDir);
 
-  // 校验隔离信箱收到 2 条空间不足告警（门禁 1 + 门禁 2）
+  // 校验隔离信箱收到 2 条空间不足告警（门禁 1 + 门禁 2；门禁 2 显式 alertCooldownMs=0）
   const alerts = fs
     .readFileSync(path.join(pulseDir, 'messages.jsonl'), 'utf8')
     .trim()
     .split(/\r?\n/)
     .map((l) => JSON.parse(l));
   assert.equal(alerts.length, 2);
-  assert.match(alerts[0].title, /磁盘空间不足/);
+  assert.match(alerts[0].title, /全盘存储余量告急/);
   assert.equal(alerts[0].meta.severity, 'error');
-  assert.match(alerts[0].body, /INSUFFICIENT_DISK_SPACE/);
+  assert.match(alerts[0].body, /ALL_DISKS_LOW/);
   assert.match(alerts[1].body, /暂存保护/);
   assert.ok(alerts[1].body.includes(stepGate2.stagingDir));
 

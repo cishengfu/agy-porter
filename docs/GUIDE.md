@@ -1,6 +1,6 @@
 # 哈基搬运工 · AGY Porter 详细指南（上手、原理与大白话翻译）
 
-> 本文档面向所有 Google Antigravity 用户，介绍 **`agy-porter`（v0.2.0）** 的定位理念、**装上与没装的实际差异**、外部媒体工具准备、多盘存量认领防重下与磁盘溢流保护、独立无头 Worker / 无人值守防下架流水线与常见排查。
+> 本文档面向所有 Google Antigravity 用户，介绍 **`agy-porter`（v0.3.0）** 的定位理念、**装上与没装的实际差异**、外部媒体工具准备、多盘存量认领防重下与全盘余量预警暂停保护、与 `agy-pulse v0.5.0` 三路分拣联动、独立无头 Worker / 无人值守防下架流水线与常见排查。
 
 ---
 
@@ -23,7 +23,7 @@
 | **追更几十/几百集的 B 站系列** | 手动记下看到第几集，隔两周补更时分不清哪集下过、哪集漏了。 | 一次只读认领本地多个盘的存量目录（零改动老文件），之后填合集/列表链接自动 `fill-missing` 精准补缺，已有视频 100% 跳过。 |
 | **追求最高画质与原汁原味弹幕** | 命令行每次敲一长串参数，容易忘下弹幕或误限 4K 60fps。 | 主力调度本机 `BBDown`，**默认最高可用画质且绝不设 4K 60fps 硬上限**（支持 8K / HDR / 杜比视界 / Hi-Res），同步保留同名 `.xml` 弹幕。 |
 | **下载中途断网、报错或关了 IDE** | 正式收藏夹里留一堆 `.part` 残片，重来还得手动删垃圾。 | 全程先落盘至 `~/.agy-porter/staging/` 暂存区，经 `ffprobe` 验完再跨盘原子移入正式库；支持独立终端 `npm run worker` 脱壳长跑。 |
-| **多盘分流收藏（老盘满、新盘接棒）** | 老硬盘塞满了换新盘存，工具只认一个目录，导致老盘里有的视频又被重下，甚至直接撑爆老盘。 | `scanRoots` + `writeRoot` + `fallbackWriteRoots` 统一跨盘查重；配合 `minFreeSpaceGb` 安全阈值，主盘逼近阈值时自动平滑溢流至备用盘并镜像目录结构，全盘不足则保留暂存区安全停机并告警。 |
+| **多盘分流收藏（老盘满、新盘接棒）** | 老硬盘塞满了换新盘存，工具只认一个目录，导致老盘里有的视频又被重下，甚至直接撑爆老盘。 | `scanRoots` + `writeRoot` + `fallbackWriteRoots` 统一跨盘查重；配合 `minFreeSpaceGb` 与 `allDisksLowThresholdGb` 全盘预警线，主盘逼近阈值时自动平滑溢流至备用盘；全盘告急时安全暂停且排队任务不标 failed，并按 24h 节流向信使发出「请新增硬盘」告警，扩容恢复后自动重置冷却。 |
 | **需要登录才能下高画质或防风控** | 明文把 Cookie 敲进命令行参数，容易留在终端历史或日志里泄露。 | 登录态独立保存在 `0o600` 权限的 `~/.agy-porter/secrets.json`，通过临时受限配置文件传给工具，永不进命令行参数、日志或给模型返回。 |
 
 ---
@@ -63,7 +63,9 @@
 | UP 主关键词筛选 | `up:<mid>:<关键词>` |
 
 - **先预览再动手**：入队时可勾选 `dryRun`（预演），先看清单里“将新增几集 / 已命中存量跳过几集”，确认无误再真正入队。
-- **与哈基信使联动**：在 `agy-pulse`（v0.4.4+）中，既可以点击单条消息气泡里的 **「交给搬运工」**，也可以在信使的 B 站追更源上开启 `autoPorter` 白名单，巡检到新视频自动向 `~/.agy-porter/inbox/` 派单。
+- **与哈基信使（`agy-pulse v0.5.0+`）三路分拣联动**：
+  - 单期精华（`triageRoute: "single_download"`）自动直入收藏夹目标子目录，连载首期（`triageRoute: "series_upgrade"`）自动落盘至 `B站 - up主合集/<UP主>/<合集名>` 并完整保留 `seasonId` / `seasonTitle` / `ownerMid` 元数据；
+  - 若在信使一键升级合集追更并勾选回补历史（`kind: "season"`, `backfillHistory: true`），搬运工将其安全转为 `awaiting_approval` 结构化合集待办任务（避免失控全集下载或把合集 URL 误喂给 `BBDown`），经人工放行后再按本地存量自动跳过老集展开缺集。
 
 ### 第 4 步：执行搬运（面板内触发 或 独立无头 Worker 长跑）
 
@@ -96,7 +98,7 @@ node scripts/pipeline.mjs --json
 | `adopted.json` / `jobs.json` / `indexes/` | 存量防重下账本、任务队列、个人图书馆集中元数据索引 | ✅ 默认同步 |
 | `pipeline.json` | 可选定时防下架流水线外置配置（路径因机而异，建议按本机环境配置） | 按需自管 |
 | `secrets.json`（权限 `0o600`） | 可选 B 站登录态（`bilibiliCookie` / `bilibiliCookieFile`） | ❌ 强制排除 |
-| `staging/` / `state.json` / `.agy-porter.lock/` / `locks/` / `logs/` | 临时下载暂存、运行态心跳、并发目录锁、流水线互斥锁与滚动脱敏日志 | ❌ 强制排除 |
+| `staging/` / `state.json` / `disk-alert-state.json` / `.agy-porter.lock/` / `locks/` / `logs/` | 临时下载暂存、运行态心跳、全盘告警 24h 冷却态、并发目录锁、流水线互斥锁与滚动脱敏日志 | ❌ 强制排除 |
 
 ### 安全与合规红线
 - **需要高画质登录态时**：在侧边栏设置页填入 `bilibiliCookie`（或 `secrets.json` 中配 `bilibiliCookieFile` 供 `yt-dlp` 使用）。运行 `BBDown` 时会自动写入临时受限配置文件传入并在退出后清理，**绝不出现在进程命令行参数、日志、报错信息或 AI 回复中**。

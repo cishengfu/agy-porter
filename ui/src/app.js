@@ -1,6 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from './mcp-bridge.js';
 
-const app = new App({ name: 'agy-porter', version: '0.2.0' }, {});
+const app = new App({ name: 'agy-porter', version: '0.3.0' }, {});
 
 const STATUS_LABELS = {
   pending: '排队中',
@@ -79,6 +79,10 @@ function syncConfigForm(snap) {
   state.cfgForm = {
     writeRoot: snap.config.writeRoot || '',
     minFreeSpaceGb: String(snap.config.minFreeSpaceGb ?? 50),
+    allDisksLowThresholdGb:
+      snap.config.allDisksLowThresholdGb === null || snap.config.allDisksLowThresholdGb === undefined
+        ? ''
+        : String(snap.config.allDisksLowThresholdGb),
     fallbackWriteRootsText: (snap.config.fallbackWriteRoots || []).join('\n'),
     scanRootsText: (snap.config.scanRoots || []).join('\n'),
     defaultSeriesRoot: snap.config.defaultSeriesRoot || 'B站 - up主合集',
@@ -214,7 +218,13 @@ function renderQueueView(snap) {
     { id: 'failed', label: `失败核补 (${c.failed || 0})` },
   ];
 
+  const diskLowBanner =
+    snap.diskSpace?.allDisksLow || snap.state?.pausedReason === 'all_disks_low'
+      ? `<div class="notice-box err" style="margin-bottom:10px;">⚠️ <strong>全盘存储余量告急，搬运已自动暂停</strong>：全部配置写入盘均低于安全预警线（${esc(snap.diskSpace?.allDisksLowThresholdGb ?? snap.config?.minFreeSpaceGb ?? 50)} GB），所有排队任务已安全保留在待恢复态（未标为失败）。请新增硬盘或释放空间后自动恢复。</div>`
+      : '';
+
   return `
+    ${diskLowBanner}
     <section class="stats-grid">
       <div class="stat-card"><div class="stat-label">排队待搬</div><div class="stat-val">${c.pending || 0}</div></div>
       <div class="stat-card"><div class="stat-label">待人工放行</div><div class="stat-val warn">${c.awaiting_approval || 0}</div></div>
@@ -288,7 +298,7 @@ function renderQueueView(snap) {
                       <span class="badge badge-${esc(j.status)}">${esc(STATUS_LABELS[j.status] || j.status)}</span>
                     </div>
                     <div class="job-meta">
-                      ${esc(j.bvid || j.dedupeKey)} ｜ 目标：${esc(j.targetSubdir || '.')} ｜ 来源：${esc(j.origin || 'manual')}
+                      ${esc(j.kind === 'season' && j.backfillHistory ? `合集历史回补 (seasonId:${j.seasonId || '?'})` : j.bvid || j.dedupeKey)} ｜ 目标：${esc(j.targetSubdir || '.')} ｜ 来源：${esc(j.origin || 'manual')}${j.triageRoute ? ` [${esc(j.triageRoute)}]` : ''}
                       ${j.quality?.resolution ? ` ｜ 实得画质：${esc(j.quality.resolution)}${j.quality.fps ? ` ${esc(j.quality.fps)}fps` : ''}${j.quality.hdr ? ' HDR' : ''}` : ''}
                       ${j.usedFallbackRoot && j.resolvedWriteRoot ? `<br/>备用盘溢流落盘：${esc(j.resolvedWriteRoot)}` : ''}
                     </div>
@@ -446,6 +456,10 @@ function renderSettingsView(snap) {
           <input id="cfg-min-free-gb" type="number" min="0" max="1000000" step="1" value="${esc(f.minFreeSpaceGb)}" />
         </div>
         <div>
+          <label for="cfg-all-disks-low-gb">全盘总预警线（GB，留空跟随上方安全阈值）</label>
+          <input id="cfg-all-disks-low-gb" type="number" min="0" max="1000000" step="1" value="${esc(f.allDisksLowThresholdGb)}" placeholder="留空跟随 minFreeSpaceGb" />
+        </div>
+        <div>
           <label for="cfg-series-root">默认合集子目录前缀</label>
           <input id="cfg-series-root" type="text" value="${esc(f.defaultSeriesRoot)}" />
         </div>
@@ -552,6 +566,8 @@ function captureDrafts() {
   if (state.cfgForm && document.getElementById('cfg-write-root')) {
     state.cfgForm.writeRoot = document.getElementById('cfg-write-root').value;
     state.cfgForm.minFreeSpaceGb = document.getElementById('cfg-min-free-gb').value;
+    const allLowEl = document.getElementById('cfg-all-disks-low-gb');
+    if (allLowEl) state.cfgForm.allDisksLowThresholdGb = allLowEl.value;
     state.cfgForm.fallbackWriteRootsText = document.getElementById('cfg-fallback-roots').value;
     state.cfgForm.scanRootsText = document.getElementById('cfg-scan-roots').value;
     state.cfgForm.defaultSeriesRoot = document.getElementById('cfg-series-root').value;
@@ -712,11 +728,16 @@ document.addEventListener('click', async (ev) => {
       .map((s) => s.trim())
       .filter(Boolean);
     const minFreeSpaceGb = f.minFreeSpaceGb === '' ? 50 : Number(f.minFreeSpaceGb);
+    const allDisksLowThresholdGb =
+      f.allDisksLowThresholdGb === '' || f.allDisksLowThresholdGb === undefined
+        ? null
+        : Number(f.allDisksLowThresholdGb);
     const data = await callUiTool(
       'porter_ui_config',
       {
         writeRoot: f.writeRoot.trim(),
         minFreeSpaceGb,
+        allDisksLowThresholdGb,
         fallbackWriteRoots,
         scanRoots,
         defaultSeriesRoot: f.defaultSeriesRoot.trim(),

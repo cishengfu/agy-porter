@@ -1,4 +1,4 @@
-# 哈基搬运工 · AGY Porter — 架构与核心契约（v0.2.0）
+# 哈基搬运工 · AGY Porter — 架构与核心契约（v0.3.0）
 
 ## 1. 定位与边界
 
@@ -32,7 +32,7 @@
 ### 3.2 多盘存量认领（Adopt Existing）与防重下
 
 - `config.scanRoots` + `config.writeRoot` + `config.fallbackWriteRoots`：支持多盘历史库与溢流备用盘统一纳入防重下只读认领（自动去重合并）。
-- `config.minFreeSpaceGb`（默认 `50` GB，`0` 关闭阈值检查）与 `config.fallbackWriteRoots`（默认 `[]`）：提供下载前预检与入库移入前复检两道安全门禁。主盘余量不足时自动按序溢流至首个满足 `freeBytes >= minFreeSpaceBytes + artifactBytes` 的备用根并镜像相同子目录结构；全部候选根均不足时标记 `INSUFFICIENT_DISK_SPACE`、保留 `staging/` 产物安全停机并推送高可见度告警至 `agy-pulse`。
+- `config.minFreeSpaceGb`（默认 `50` GB，`0` 关闭单盘溢流阈值检查）、`config.allDisksLowThresholdGb`（默认 `null`，未设时跟随 `minFreeSpaceGb`，显式设 `0` 可单独关闭全盘预警）与 `config.fallbackWriteRoots`（默认 `[]`）：提供批次执行前预检、单任务下载前预检与入库移入前复检多道安全门禁。主盘余量不足时自动按序溢流至首个满足 `freeBytes >= minFreeSpaceBytes + artifactBytes` 的备用根并镜像相同子目录结构；当**全部配置写入盘**均低于预警阈值（`allDisksLow: true`）时，**立即安全暂停本批下载（严禁写入、严禁把排队任务标为永久 `failed`，安全保留在 `pending` 待恢复态，入库复检阶段同时保留 `staging/` 产物）**，通过 `lib/pulse-bridge.mjs` 向 `agy-pulse` 投递高可读性「全盘存储余量告急，请新增硬盘」告警，并将冷却态持久化于 `<dataDir>/disk-alert-state.json`（默认 24 小时内同状态不重复刷屏；当后续任意一块写入盘空间恢复高于阈值时自动清除告警冷却态）。
 - `lib/adopt.mjs` 以**严格只读**方式递归扫描，从文件名提取 `BVID`（及可选 `CID`、是否带同名 `.xml` 弹幕）登记进 `adopted.json`，**绝不移动、重命名或修改任何老文件**。
 - 新追更或补缺集时同时核查 `adopted.json` 与 `jobs.json`，实现：
   - `new-only`：仅搬运存量之后的新增内容；
@@ -61,11 +61,13 @@
 - 结构化元数据（含 `schemaVersion`、`mediaType`、`sourcePlatform`、`sourceId`、`bvid`、`cid`、`title`、`creator`、`series`、`publishedAt`、`fetchedAt`、`quality`、`files`、`sha256`）集中写入 `~/.agy-porter/indexes/<seriesKey>.json`（可选同步写系列目录内单文件 `.porter-index.json`），避免每集散落过多零碎副文件。
 - 所有下载先落在 `~/.agy-porter/staging/<jobId>/`，经校验通过后再原子移入目标库，绝不在正式库残留 `.part` 半残文件。
 
-### 3.5 与哈基信使（`agy-pulse`）双向零侵入协议
+### 3.5 与哈基信使（`agy-pulse v0.5.0+`）双向零侵入协议与三路分拣契约
 
-- **信使 → 搬运工**：投递标准派单 JSON 至 `~/.agy-porter/inbox/<jobReqId>.json`（`agy-pulse` 端支持白名单源自动投递与气泡一键「交给搬运工」）。
-- **搬运工 → 信使**：遵循聚合不刷屏原则，仅在整批任务完工、出现 `awaiting_approval` 需人工放行或触发磁盘余量不足安全停机时，通过带锁安全写回推一条摘要/告警消息到 `~/.agy-pulse/`（支持全链路透传 `pulseDataDir` 隔离，兼容 `pulse_ingest` 数据格式）。
-- **单轮结构化摘要（`scripts/worker.mjs --once [--json]`）**：单轮退出时稳定输出结构化 JSON（含 `processed` / `succeeded` / `failed` / `awaitingApproval` / `archivedCount` / `usedFallbackCount` / `archivedPaths` / `halted` / `haltReason`），便于外部定时编排脚本精准判断是否触发后续增量索引或补封。
+- **信使 → 搬运工（`~/.agy-porter/inbox/<jobReqId>.json`）**：
+  - **单期派单（`triageRoute: "single_download"` 或 `"series_upgrade"`）**：`drainInboxRequests` 校验并干净保留 `input`、`bvid`、`dedupeKey`、`targetSubdir`（单期默认 `B站 - 我的收藏夹`，连载首期为 `B站 - up主合集/<UP主>/<合集名>`）、`series`、`creator`、`title`、`autoApprove`、`origin`、`pulseMessageId`、`triageRoute`、`seasonId`、`seasonTitle`、`ownerMid`；严防 `targetSubdir` 路径穿越（含 `..`、绝对路径、盘符、UNC 或控制字符的派单一律改名 `.invalid` 拦截隔离）。
+  - **合集历史全集回补派单（`kind: "season"`, `backfillHistory: true`, `origin: "agy-pulse:series-upgrade"`）**：`consumeInbox` 识别后绝不静默丢弃或直接按单视频 URL 报错失败，亦不绕过门禁触发失控全集下载；统一落盘为 `status: "awaiting_approval"`、`mediaType: "collection"`、`kind: "season"`、`backfillHistory: true`（含 `seasonId`、`ownerMid`、`seasonTitle`、`targetSubdir`）的结构化合集待办任务。用户显式放行后，由 `processNextJob` 拦截并安全调用 `adapter.expand` 按本地存量账本去重拆单为缺集单视频任务，绝不把合集 URL 误喂给 `BBDown`。
+- **搬运工 → 信使**：遵循聚合不刷屏原则，仅在整批任务完工、出现 `awaiting_approval` 需人工放行或触发全盘余量告急自动暂停（按 `disk-alert-state.json` 默认 24h 节流冷却、恢复高于阈值自动清除冷却）时，通过带锁安全写回推一条摘要/告警消息到 `~/.agy-pulse/`（支持全链路透传 `pulseDataDir` 隔离，兼容 `pulse_ingest` 数据格式）。
+- **单轮结构化摘要（`scripts/worker.mjs --once [--json]`）**：单轮退出时稳定输出结构化 JSON（含 `processed` / `succeeded` / `failed` / `awaitingApproval` / `archivedCount` / `usedFallbackCount` / `archivedPaths` / `paused` / `pausedReason` / `allDisksLow` / `diskAlert` / `halted` / `haltReason`），全盘余量暂停时返回 `ok: true`、`pausedReason: "all_disks_low"` 且退出码保持 `0`，便于外部定时编排脚本精准决策。
 
 ## 4. 刻意暂缓项与预留接口
 

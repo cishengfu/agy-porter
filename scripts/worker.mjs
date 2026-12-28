@@ -46,6 +46,10 @@ export function buildWorkerSummaryPayload(dataDir, summary, opts = {}) {
     archivedCount: summary?.archivedCount ?? summary?.done ?? 0,
     usedFallbackCount: summary?.usedFallbackCount ?? 0,
     archivedPaths: Array.isArray(summary?.archivedPaths) ? summary.archivedPaths : [],
+    paused: Boolean(summary?.paused),
+    pausedReason: summary?.pausedReason || '',
+    allDisksLow: Boolean(summary?.allDisksLow),
+    diskAlert: summary?.diskAlert || null,
     halted: Boolean(summary?.halted),
     haltReason: summary?.haltReason || '',
     error: opts.error ? redactSecrets(String(opts.error)) : '',
@@ -90,9 +94,14 @@ async function main() {
         signal: controller.signal,
       });
       lastErr = '';
-      if (lastSummary.processed > 0 || lastSummary.inbox.processedRequests > 0 || lastSummary.halted) {
+      if (lastSummary.processed > 0 || lastSummary.inbox.processedRequests > 0 || lastSummary.halted || lastSummary.paused) {
+        const pauseTag = lastSummary.paused
+          ? ` / 安全暂停:${lastSummary.pausedReason || 'all_disks_low'}`
+          : lastSummary.halted
+            ? ` / 安全停机:${lastSummary.haltReason}`
+            : '';
         log(
-          `[agy-porter:worker] 本轮处理 inbox=${lastSummary.inbox.processedRequests}，搬运=${lastSummary.processed}（成功 ${lastSummary.succeeded} / 失败 ${lastSummary.failed} / 溢流 ${lastSummary.usedFallbackCount}${lastSummary.halted ? ` / 安全停机:${lastSummary.haltReason}` : ''}）`
+          `[agy-porter:worker] 本轮处理 inbox=${lastSummary.inbox.processedRequests}，搬运=${lastSummary.processed}（成功 ${lastSummary.succeeded} / 失败 ${lastSummary.failed} / 溢流 ${lastSummary.usedFallbackCount}${pauseTag}）`
         );
       }
     } catch (err) {

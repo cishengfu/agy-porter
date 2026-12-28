@@ -3,7 +3,7 @@
   <h1>哈基搬运工 · AGY Porter</h1>
   <p>与哈基信使双层解耦的本地素材自动搬运、多盘存量认领防重下与个人图书馆规范入库执行中枢</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.2.1-263f5c?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.3.0-263f5c?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/worker-headless-blue?style=flat-square" alt="headless-worker" />
@@ -22,15 +22,15 @@
 - **多盘只读存量认领（Adopt Existing）防重下与磁盘余量自动溢流**
   - 支持在 `~/.agy-porter/config.json` 中配置多个只读扫描根目录（`scanRoots`）、主写入根目录（`writeRoot`）、磁盘余量安全阈值（`minFreeSpaceGb`，默认 `50` GB，`0` 表示关闭）与备用溢流根目录列表（`fallbackWriteRoots`）；
   - 严格只读扫描 `scanRoots + writeRoot + fallbackWriteRoots` 本地已有系列目录，按 `BVID / CID` 登记跨状态去重账本，**零改动老文件、绝不重复下载已有视频**，精准支持「仅追新增 / 仅补缺集 / 仅拉最新 N 期」；
-  - 内置下载前预检与入库前复检双道空间门禁：主盘余量低于阈值时按序自动溢流至首个充足备用目录并镜像子目录结构；全部磁盘不足时保留暂存区产物安全停机并推送高可见度信使告警。
+  - 内置下载前预检与入库前复检双道空间门禁及**全盘余量总预警线（`allDisksLowThresholdGb` / `minFreeSpaceGb`）**：主盘余量低于阈值时按序自动溢流至首个充足备用目录并镜像子目录结构；全部写入盘均告急时**立即安全暂停本批下载（严禁写入、排队任务安全保留待恢复态不标 failed、复检阶段保留暂存区产物）**，向 `agy-pulse` 推送 **24 小时节流冷却** 的高可读性「全盘存储余量告急，请新增硬盘」告警，并在任意写入盘空间恢复高于阈值后自动清除冷却态。
 - **V1 首发 B 站适配器（绝不设 4K 60fps 硬上限）**
   - 主力调度本机 **`BBDown`**（默认拉取最高可用画质，支持 8K / 杜比视界 / HDR / Hi-Res 与同名 `.xml` 弹幕；内置 `--force-replace-host false --allow-pcdn` 抗 CDN 403、同名弹幕 `.ass` 自动去重与 Windows UTF-8/GBK 双解码防乱码），缺失时自动回退 `yt-dlp` + `ffmpeg`；
   - 支持单视频 `BV`、公开收藏夹 `fav`、UP 主合集 `season`、旧版视频列表 `series` 及 `up:<mid>:<keyword>` 关键词筛选；
   - 默认采用清爽的同系列扁平目录（`<标题>.<BVID>.<CID>.mp4` + 同名 `.xml` 弹幕），所有下载先在独立暂存区完成并经 `ffprobe` 校验后再跨盘原子移入目标库；
   - 内置通用「跨盘自动续号」识别（`lib/naming.mjs`）：入库前跨 `scanRoots + writeRoot + fallbackWriteRoots` 只读识别目标系列目录既有序号风格（支持 `01.`、`001_`、`01_`、`1.` 等），无编号目录严格维持零前缀，且完整保留操作系统允许的原有标题符号。
-- **与哈基信使零侵入双向联动**
-  - 自动消费 `~/.agy-porter/inbox/` 派单（支持信使白名单自动入队与气泡一键搬运）；
-  - 整批完工、主盘溢流、磁盘不足停机或出现需人工放行阻塞时，聚合回推一条精简通知到 `~/.agy-pulse/`（支持全链路透传 `pulseDataDir` 隔离防串台），绝不单条刷屏。
+- **与哈基信使（`agy-pulse v0.5.0+`）零侵入双向联动与三路分拣消费**
+  - 完整消费 `~/.agy-porter/inbox/` 派单（支持单期 `single_download`、连载首期 `series_upgrade` 保留完整 `triageRoute` / `seasonId` / `seasonTitle` / `ownerMid` / `pulseMessageId` 元数据，以及 `kind: "season"` + `backfillHistory: true` 合集历史全集回补单安全转为 `awaiting_approval` 结构化待办任务防失控下载）；严防 `targetSubdir` 路径穿越（`..` 等非法段拦截隔离）；
+  - 整批完工、主盘溢流、全盘余量告急自动暂停（24h 节流防刷屏）或出现需人工放行阻塞时，聚合回推一条精简通知到 `~/.agy-pulse/`（支持全链路透传 `pulseDataDir` 隔离防串台），绝不单条刷屏。
 
 ## 数据隔离与安全边界
 
@@ -38,7 +38,7 @@
 - 独立数据目录（支持 `AGY_PORTER_HOME` 覆盖）：`~/.agy-porter/`
   - `config.json`：非敏感目录映射、限速与追更源清单
   - `secrets.json`（`0o600`）：可选本机登录态凭据，绝不写入命令行参数、日志或元数据索引
-  - `jobs.json` / `adopted.json` / `state.json`：带目录锁的任务队列、存量去重账本与 Worker 状态
+  - `jobs.json` / `adopted.json` / `state.json` / `disk-alert-state.json`：带目录锁的任务队列、存量去重账本、Worker 状态与全盘余量 24h 告警冷却态
   - `pipeline.json` / `locks/` / `logs/`：可选的定时防下架流水线外置配置、并发互斥锁与自动轮转脱敏日志
   - `staging/` / `inbox/` / `indexes/`：下载暂存区、外部派单收件箱与面向个人图书馆门户的集中元数据索引
 
