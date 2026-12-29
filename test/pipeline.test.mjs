@@ -9,10 +9,13 @@ import { fileURLToPath } from 'node:url';
 import {
   acquirePipelineLock,
   createRollingLogger,
+  DEFAULT_POST_ARCHIVE_LOCK_FILENAME,
   inspectPendingWork,
   runAutoArchivePipeline,
+  runPostArchiveHook,
 } from '../lib/pipeline.mjs';
 import { ensureStore, saveJobs, saveSecrets } from '../lib/store.mjs';
+import { parseWorkerArgs } from '../scripts/worker.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PIPELINE_CLI = path.join(REPO_ROOT, 'scripts', 'pipeline.mjs');
@@ -578,4 +581,87 @@ process.stdout.write(JSON.stringify({
   }
   assert.match(logText, /\[REDACTED\]/);
   assertRealPulseUntouched(realBefore);
+});
+
+test('8. 独立 runPostArchiveHook 支持手动搬运补封、共享互斥锁防重入且流水线传 --skip-post-archive 防双触发', async (t) => {
+  const base = makeTempDir('agy-porter-post-hook-');
+  const dataDir = ensureStore(path.join(base, 'porter-data'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+
+  // 8a. 未配置 pipeline.json 时静默跳过
+  const noCfg = await runPostArchiveHook({ dataDir, archivedCount: 1, source: 'ui:porter_ui_run' });
+  assert.equal(noCfg.skipped, true);
+  assert.equal(noCfg.reason, 'not_configured');
+  assert.equal(noCfg.ok, true);
+
+  // 8b. 配置 postArchiveCommand 后：archivedCount=0 跳过，archivedCount>0 自动触发并解析摘要
+  const countFile = path.join(base, 'hook-count.txt');
+  const hookScript = writeScript(
+    path.join(base, 'post-hook.mjs'),
+    `
+import fs from 'node:fs';
+fs.appendFileSync(${JSON.stringify(countFile)}, 'hit\\n');
+process.stdout.write(JSON.stringify({ ok: true, mode: 'offline-maintenance', refresh: { outcome: 'success', videoWorks: 2991 } }) + '\\n');
+`
+  );
+  const configPath = writeJson(path.join(dataDir, 'pipeline.json'), {
+    nodePath: process.execPath,
+    postArchiveCommand: ['node', hookScript, '--json'],
+  });
+
+  const zeroRes = await runPostArchiveHook({ dataDir, configPath, archivedCount: 0, source: 'mcp:porter_run' });
+  assert.equal(zeroRes.skipped, true);
+  assert.equal(zeroRes.reason, 'no_new_archives');
+  assert.equal(fs.existsSync(countFile), false);
+
+  const hitRes = await runPostArchiveHook({ dataDir, configPath, archivedCount: 2, source: 'ui:porter_ui_run' });
+  assert.equal(hitRes.skipped, false);
+  assert.equal(hitRes.ok, true);
+  assert.equal(hitRes.summary?.refresh?.videoWorks, 2991);
+  assert.equal(fs.readFileSync(countFile, 'utf8').trim().split(/\r?\n/).length, 1);
+
+  // 8c. 互斥锁被占用时优雅跳过不冲突
+  const heldLock = acquirePipelineLock({
+    dataDir,
+    fileName: DEFAULT_POST_ARCHIVE_LOCK_FILENAME,
+    staleMs: 60_000,
+  });
+  assert.equal(heldLock.acquired, true);
+  try {
+    const busyRes = await runPostArchiveHook({ dataDir, configPath, archivedCount: 1, source: 'worker:once' });
+    assert.equal(busyRes.skipped, true);
+    assert.equal(busyRes.reason, 'lock_held');
+    assert.equal(busyRes.ok, true);
+  } finally {
+    heldLock.release();
+  }
+
+  // 8d. parseWorkerArgs 正确解析 --skip-post-archive，且流水线 Step 2 透传该标志防双触发
+  assert.equal(parseWorkerArgs(['--once', '--json']).skipPostArchive, false);
+  assert.equal(parseWorkerArgs(['--once', '--json', '--skip-post-archive']).skipPostArchive, true);
+
+  const argsCaptureFile = path.join(base, 'worker-argv.json');
+  const mockWorker = writeScript(
+    path.join(base, 'mock-worker-argv.mjs'),
+    `
+import fs from 'node:fs';
+fs.writeFileSync(${JSON.stringify(argsCaptureFile)}, JSON.stringify(process.argv.slice(2)));
+process.stdout.write(JSON.stringify({ ok: true, processed: 1, succeeded: 1, failed: 0, archivedCount: 1, usedFallbackCount: 0, archivedPaths: [], halted: false, haltReason: '' }) + '\\n');
+`
+  );
+  writeJson(path.join(dataDir, 'pipeline.json'), {
+    nodePath: process.execPath,
+    porterWorkerScript: mockWorker,
+    postArchiveCommand: ['node', hookScript, '--json'],
+  });
+  const pipeRes = await runAutoArchivePipeline({
+    dataDir,
+    skipPulse: true,
+    forcePorter: true,
+  });
+  assert.equal(pipeRes.ok, true);
+  const passedArgv = JSON.parse(fs.readFileSync(argsCaptureFile, 'utf8'));
+  assert.equal(passedArgv.includes('--skip-post-archive'), true);
+  // 8b 中执行了 1 次 + 8d 流水线执行了 1 次 = 总计精确 2 次（未双触发）
+  assert.equal(fs.readFileSync(countFile, 'utf8').trim().split(/\r?\n/).length, 2);
 });

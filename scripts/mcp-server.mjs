@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { adoptExistingRoots } from '../lib/adopt.mjs';
 import { listAdapters } from '../lib/adapters/index.mjs';
 import { formatBytesHuman, inspectWriteRootsSpace } from '../lib/disk.mjs';
+import { runPostArchiveHook } from '../lib/pipeline.mjs';
 import {
   addSourceRule,
   approveJobs,
@@ -463,6 +464,13 @@ async function handleToolCall(name, args = {}) {
     }
     const maxJobs = Math.max(1, Math.min(50, Number(args.maxJobs) || 5));
     const res = await runQueueBatch({ dataDir, pulseDataDir, maxJobs });
+    if (Number(res?.archivedCount) > 0) {
+      res.postArchive = await runPostArchiveHook({
+        dataDir,
+        archivedCount: res.archivedCount,
+        source: 'mcp:porter_run',
+      });
+    }
     return textResult(JSON.stringify(res, null, 2));
   }
 
@@ -589,6 +597,13 @@ async function handleToolCall(name, args = {}) {
           pulseDataDir,
           maxJobs: Math.max(1, Math.min(20, Number(args.maxJobs) || 3)),
         });
+    if (!args.consumeInboxOnly && Number(runResult?.archivedCount) > 0) {
+      runResult.postArchive = await runPostArchiveHook({
+        dataDir,
+        archivedCount: runResult.archivedCount,
+        source: 'ui:porter_ui_run',
+      });
+    }
     const snap = await buildUiSnapshot(dataDir);
     const payload = { ...snap, runResult };
     return appResult(JSON.stringify(payload), payload);

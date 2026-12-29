@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runPostArchiveHook } from '../lib/pipeline.mjs';
 import { getQueueOverview, runQueueBatch } from '../lib/queue.mjs';
 import { redactSecrets } from '../lib/redact.mjs';
 import { ensureStore, formatLocalIso, getDataDir, readConfig, readSecrets, saveState } from '../lib/store.mjs';
@@ -8,6 +9,7 @@ import { ensureStore, formatLocalIso, getDataDir, readConfig, readSecrets, saveS
 export function parseWorkerArgs(argv) {
   let once = false;
   let json = false;
+  let skipPostArchive = false;
   let maxJobs = 50;
   let dataDir = '';
   let pulseDataDir = '';
@@ -18,6 +20,8 @@ export function parseWorkerArgs(argv) {
       once = true;
     } else if (arg === '--json') {
       json = true;
+    } else if (arg === '--skip-post-archive') {
+      skipPostArchive = true;
     } else if (arg === '--max-jobs' && argv[i + 1]) {
       maxJobs = Math.max(1, Number(argv[++i]) || 50);
     } else if (arg === '--data-dir' && argv[i + 1]) {
@@ -26,7 +30,7 @@ export function parseWorkerArgs(argv) {
       pulseDataDir = argv[++i];
     }
   }
-  return { once, json, maxJobs, dataDir, pulseDataDir };
+  return { once, json, skipPostArchive, maxJobs, dataDir, pulseDataDir };
 }
 
 export function buildWorkerSummaryPayload(dataDir, summary, opts = {}) {
@@ -52,6 +56,7 @@ export function buildWorkerSummaryPayload(dataDir, summary, opts = {}) {
     diskAlert: summary?.diskAlert || null,
     halted: Boolean(summary?.halted),
     haltReason: summary?.haltReason || '',
+    ...(opts.postArchive ? { postArchive: opts.postArchive } : {}),
     error: opts.error ? redactSecrets(String(opts.error)) : '',
     finishedAt: formatLocalIso(),
   };
@@ -82,6 +87,7 @@ async function main() {
   );
 
   let lastSummary = null;
+  let lastPostArchive = null;
   let lastErr = '';
 
   do {
@@ -93,6 +99,7 @@ async function main() {
         maxJobs: args.maxJobs,
         signal: controller.signal,
       });
+      lastPostArchive = null;
       lastErr = '';
       if (lastSummary.processed > 0 || lastSummary.inbox.processedRequests > 0 || lastSummary.halted || lastSummary.paused) {
         const pauseTag = lastSummary.paused
@@ -103,6 +110,21 @@ async function main() {
         log(
           `[agy-porter:worker] 本轮处理 inbox=${lastSummary.inbox.processedRequests}，搬运=${lastSummary.processed}（成功 ${lastSummary.succeeded} / 失败 ${lastSummary.failed} / 溢流 ${lastSummary.usedFallbackCount}${pauseTag}）`
         );
+      }
+      if (!args.skipPostArchive && !controller.signal.aborted && Number(lastSummary?.archivedCount) > 0) {
+        lastPostArchive = await runPostArchiveHook({
+          dataDir,
+          archivedCount: lastSummary.archivedCount,
+          source: args.once ? 'worker:once' : 'worker:daemon',
+          signal: controller.signal,
+        });
+        if (!lastPostArchive.skipped) {
+          log(
+            lastPostArchive.ok
+              ? `[agy-porter:worker] 归档后处理同步完成（耗时 ${lastPostArchive.durationMs}ms）`
+              : `[agy-porter:worker] 归档后处理同步异常（已保留搬运成果）：${lastPostArchive.error || 'unknown'}`
+          );
+        }
       }
     } catch (err) {
       let explicit = [];
@@ -136,6 +158,7 @@ async function main() {
     const payload = buildWorkerSummaryPayload(dataDir, lastSummary, {
       once: true,
       ok: !lastErr,
+      postArchive: lastPostArchive,
       error: lastErr,
     });
     if (args.json) {
