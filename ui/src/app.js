@@ -103,6 +103,7 @@ function applySnapshot(data, resetForm = false) {
     state.view = data.initialView;
     state._initializedView = true;
   }
+  if (resetForm) state.cookieInput = '';
   if (resetForm || !state.cfgForm) {
     syncConfigForm(data);
   }
@@ -661,7 +662,7 @@ document.addEventListener('click', async (ev) => {
       inputs,
       targetSubdir: state.draftSubdir.trim(),
       mode: state.draftMode,
-      limit: Number(state.draftLimit) || 3,
+      ...(state.draftMode === 'latest-n' ? { limit: Number(state.draftLimit) || 3 } : {}),
       autoApprove: state.draftAutoApprove,
       dryRun: act === 'enqueue-dry',
     });
@@ -754,10 +755,7 @@ document.addEventListener('click', async (ev) => {
       },
       { resetForm: true }
     );
-    if (data) {
-      state.cookieInput = '';
-      showToast('配置已保存到本机数据目录');
-    }
+    if (data) showToast('配置已保存到本机数据目录');
   } else if (act === 'clear-cookie') {
     const data = await callUiTool('porter_ui_config', { clearCookie: true }, { resetForm: true });
     if (data) showToast('已清除本机 Cookie 凭据');

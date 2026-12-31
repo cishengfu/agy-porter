@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { adoptExistingRoots } from '../lib/adopt.mjs';
 import { listAdapters } from '../lib/adapters/index.mjs';
 import { formatBytesHuman, inspectWriteRootsSpace } from '../lib/disk.mjs';
-import { runPostArchiveHook } from '../lib/pipeline.mjs';
+import { needsPostArchive, runPostArchiveHook } from '../lib/pipeline.mjs';
 import {
   addSourceRule,
   approveJobs,
@@ -464,7 +464,7 @@ async function handleToolCall(name, args = {}) {
     }
     const maxJobs = Math.max(1, Math.min(50, Number(args.maxJobs) || 5));
     const res = await runQueueBatch({ dataDir, pulseDataDir, maxJobs });
-    if (Number(res?.archivedCount) > 0) {
+    if (needsPostArchive(dataDir, res.archivedCount)) {
       res.postArchive = await runPostArchiveHook({
         dataDir,
         archivedCount: res.archivedCount,
@@ -597,7 +597,7 @@ async function handleToolCall(name, args = {}) {
           pulseDataDir,
           maxJobs: Math.max(1, Math.min(20, Number(args.maxJobs) || 3)),
         });
-    if (!args.consumeInboxOnly && Number(runResult?.archivedCount) > 0) {
+    if (!args.consumeInboxOnly && needsPostArchive(dataDir, runResult.archivedCount)) {
       runResult.postArchive = await runPostArchiveHook({
         dataDir,
         archivedCount: runResult.archivedCount,

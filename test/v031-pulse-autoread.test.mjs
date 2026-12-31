@@ -199,16 +199,20 @@ test('v0.3.1-1: 派单关联字段全链路透传（inbox -> jobs -> processNext
   assert.equal(peeked[0].payload.dedupeKey, `bilibili:video:${bvid}`);
   assert.equal(peeked[0].payload.sourceUrl, `https://www.bilibili.com/video/${bvid}`);
 
-  // 重新投递走 consumeInbox -> 失败 -> retryFailedJobs -> 成功，验证字段全程不丢
-  dropInboxRequest(peeked[0].payload, { porterDataDir: porterDir });
+  // 查看后原单仍在，consumeInbox 确认任务落盘后才移除，不靠重新投递补单。
+  assert.equal(fs.existsSync(peeked[0].filePath), true);
   const cRes = await consumeInbox({
     dataDir: porterDir,
     pulseDataDir: pulseDir,
     fetchImpl: makeMockBiliFetch(videoMap),
   });
   assert.equal(cRes.ingested, 1);
-
-  const job0 = readJobs(porterDir).items[0];
+  assert.equal(cRes.processedRequests, 1);
+  assert.deepEqual(cRes.errors, []);
+  const jobs = readJobs(porterDir).items;
+  assert.equal(jobs.length, 1);
+  assert.equal(fs.existsSync(peeked[0].filePath), false);
+  const job0 = jobs[0];
   assert.equal(job0.pulseMessageId, 'pls-prop-msg-1');
   assert.equal(job0.pulseDedupeKey, `bili:src-prop:${bvid}`);
   assert.equal(job0.pulseSourceId, 'src-prop');
@@ -771,7 +775,7 @@ test('v0.3.1-5: 首次合集提级卡保护 + 开关关闭回退旧行为 + 非�
       read: false,
       archived: false,
     },
-    // 6. 旧版纯文本单失败回执（严格全等标题 >= 6 字，应销账）与近似子串标题（严禁误销）
+    // 6. 旧版没有 v2 失败明细，完整同名及近似标题都必须保留未读。
     {
       id: 'pls-legacy-exact',
       ts: '2026-12-31T08:10:00.000Z',
@@ -857,13 +861,13 @@ test('v0.3.1-5: 首次合集提级卡保护 + 开关关闭回退旧行为 + 非�
   assert.equal(onRes.autoReadEnabled, true);
   assert.equal(onRes.read, true);
   assert.deepEqual(onRes.markedSourceMessageIds, ['pls-ok-bili']);
-  assert.deepEqual(onRes.resolvedFailureReceiptIds, ['pls-legacy-exact']);
+  assert.deepEqual(onRes.resolvedFailureReceiptIds, []);
   assert.deepEqual(onRes.skippedUpgradePromptIds, ['pls-upgrade-card']);
 
   const after = readPulseMessages(pulseDir);
   const byId = (id) => after.find((m) => m.id === id);
   assert.equal(byId('pls-ok-bili').read, true);
-  assert.equal(byId('pls-legacy-exact').read, true);
+  assert.equal(byId('pls-legacy-exact').read, false);
   assert.equal(byId(onRes.id).read, true);
 
   for (const keepId of [

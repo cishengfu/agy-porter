@@ -20,6 +20,7 @@ import {
   consumeInbox,
   enqueueInput,
   getQueueOverview,
+  moveFileSafely,
   recoverStaleJobs,
   removeSourceRule,
   retryFailedJobs,
@@ -75,6 +76,47 @@ test('B 站多形态输入解析（单视频/合集/列表/收藏夹/UP主关键
   assert.equal(parseBilibiliInput('up:12345:新番推荐').keyword, '新番推荐');
   assert.equal(parseBilibiliInput('https://evil.example.com/video/BV184DQBWEFh'), null);
   assert.equal(parseBilibiliInput('https://user:pass@www.bilibili.com/video/BV184DQBWEFh'), null);
+});
+
+test('new-only 按源首次静默、只排新增，预览不消耗基线，补缺仍见老集', async (t) => {
+  const dataDir = makeTempDir('porter-new-only-');
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const archives = ['BV1Alpha0001', 'BV1Alpha0002', 'BV1Alpha0003', 'BV1Alpha0004'].map((bvid) => ({ bvid }));
+  const sync = (extra) => enqueueInput({
+    input: 'season:1001:2002', mode: 'new-only', dataDir, pulseDataDir: path.join(dataDir, 'pulse'),
+    fetchImpl: async () => ({ ok: true, text: async () => JSON.stringify({ code: 0, data: { archives } }) }),
+    ...extra,
+  });
+  assert.equal((await sync({ dryRun: true })).queued, 0);
+  archives.push({ bvid: 'BV1Alpha0005' });
+  assert.equal((await sync()).queued, 0);
+  assert.equal(readJobs(dataDir).items.length, 0);
+  archives.push({ bvid: 'BV1Alpha0006' });
+  assert.equal((await sync({ dryRun: true })).queued, 1);
+  assert.equal((await sync({ input: 'season:1001:3003' })).queued, 0);
+  assert.deepEqual((await sync()).jobs.map((j) => j.bvid), ['BV1Alpha0006']);
+  assert.equal((await sync()).queued, 0);
+  assert.equal((await sync({ mode: 'fill-missing' })).queued, 5);
+});
+
+test('等长大文件的首尾采样均参与冲突判定，冲突保留两件，相同内容可去重', (t) => {
+  const root = makeTempDir('porter-sample-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const src = path.join(root, 'pending.mp4');
+  const dst = path.join(root, 'archived.mp4');
+  const bytes = Buffer.alloc(2 * 1024 * 1024 + 1, 17);
+  fs.writeFileSync(dst, bytes);
+  for (const offset of [0, bytes.length - 1]) {
+    const different = Buffer.from(bytes);
+    different[offset]++;
+    fs.writeFileSync(src, different);
+    assert.throws(() => moveFileSafely(src, dst), { code: 'FILE_CONFLICT' });
+    assert.deepEqual(fs.readFileSync(src), different);
+    assert.deepEqual(fs.readFileSync(dst), bytes);
+  }
+  fs.writeFileSync(src, bytes);
+  assert.equal(moveFileSafely(src, dst).alreadyPresent, true);
+  assert.equal(fs.existsSync(src), false);
 });
 
 test('双盘只读存量认领防重下 + 全流程搬运归档 + 信使双向桥接', async () => {

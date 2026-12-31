@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runAutoArchivePipeline, sanitizeLogText } from '../lib/pipeline.mjs';
+import { assertSafeDirPath } from '../lib/redact.mjs';
 
 export function parsePipelineArgs(argv = []) {
   const opts = {
@@ -27,22 +28,16 @@ export function parsePipelineArgs(argv = []) {
       opts.forcePostArchive = true;
     } else if (arg === '--skip-pulse') {
       opts.skipPulse = true;
-    } else if (arg === '--config' && argv[i + 1]) {
-      opts.configPath = argv[++i];
-    } else if (arg.startsWith('--config=')) {
-      opts.configPath = arg.slice('--config='.length);
-    } else if (arg === '--data-dir' && argv[i + 1]) {
-      opts.dataDir = argv[++i];
-    } else if (arg.startsWith('--data-dir=')) {
-      opts.dataDir = arg.slice('--data-dir='.length);
-    } else if ((arg === '--pulse-dir' || arg === '--pulse-data-dir') && argv[i + 1]) {
-      opts.pulseDataDir = argv[++i];
-    } else if (arg.startsWith('--pulse-dir=')) {
-      opts.pulseDataDir = arg.slice('--pulse-dir='.length);
-    } else if (arg.startsWith('--pulse-data-dir=')) {
-      opts.pulseDataDir = arg.slice('--pulse-data-dir='.length);
     } else {
-      throw new Error(`不支持的参数：${arg}`);
+      const key = arg.split('=', 1)[0];
+      if (!['--config', '--data-dir', '--pulse-dir', '--pulse-data-dir'].includes(key)) {
+        throw new Error('不支持的参数，请使用 --help 查看用法。');
+      }
+      const raw = arg.includes('=') ? arg.slice(key.length + 1) : argv[++i];
+      const value = assertSafeDirPath(raw, `${key} 需要完整绝对路径。`);
+      if (key === '--config') opts.configPath = value;
+      else if (key === '--data-dir') opts.dataDir = value;
+      else opts.pulseDataDir = value;
     }
   }
   return opts;

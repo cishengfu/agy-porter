@@ -14,7 +14,7 @@ import {
   runAutoArchivePipeline,
   runPostArchiveHook,
 } from '../lib/pipeline.mjs';
-import { ensureStore, saveJobs, saveSecrets } from '../lib/store.mjs';
+import { ensureStore, readState, saveJobs, saveSecrets } from '../lib/store.mjs';
 import { parseWorkerArgs } from '../scripts/worker.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -72,7 +72,9 @@ test('1. 无待办单时自动跳过 porter 与 postArchive，并剥离 ANTIGRAV
 import fs from 'node:fs';
 fs.appendFileSync(${JSON.stringify(traceFile)}, 'pulse\\n');
 const leaked = Object.keys(process.env).filter((k) => /^ANTIGRAVITY_/i.test(k));
-fs.writeFileSync(${JSON.stringify(envLeakFile)}, JSON.stringify({ leaked, pulseHome: process.env.AGY_PULSE_HOME || '' }));
+fs.writeFileSync(${JSON.stringify(envLeakFile)}, JSON.stringify({
+  leaked, pulseHome: process.env.AGY_PULSE_HOME, porterHome: process.env.AGY_PORTER_HOME
+}));
 console.log('[哈基信使] 开始执行零 Token 巡检。');
 console.log('[哈基信使] 巡检完成，新增 0 条动态。');
 `
@@ -106,7 +108,7 @@ process.stdout.write(JSON.stringify({ ok: true, mode: 'offline-maintenance' }) +
   const cli = spawnSync(process.execPath, [PIPELINE_CLI, '--data-dir', dataDir, '--config', configPath, '--json'], {
     encoding: 'utf8',
     windowsHide: true,
-    env: { ...process.env, ANTIGRAVITY_FAKE_IDE_VAR: 'should-be-stripped' },
+    env: { ...process.env, AGY_PORTER_HOME: path.join(base, 'other'), ANTIGRAVITY_FAKE_IDE_VAR: 'should-be-stripped' },
   });
 
   assert.equal(cli.status, 0, cli.stderr);
@@ -126,6 +128,7 @@ process.stdout.write(JSON.stringify({ ok: true, mode: 'offline-maintenance' }) +
   const envCheck = JSON.parse(fs.readFileSync(envLeakFile, 'utf8'));
   assert.deepEqual(envCheck.leaked, []);
   assert.equal(envCheck.pulseHome, pulseDir);
+  assert.equal(envCheck.porterHome, dataDir);
   // 验证锁文件已释放且日志落盘
   assert.equal(fs.existsSync(out.lockPath), false);
   assert.ok(fs.existsSync(out.logPath));
@@ -248,6 +251,7 @@ test('3. 有新入库（archivedCount > 0）时完整串联 pulse → porter →
     `
 import fs from 'node:fs';
 fs.appendFileSync(${JSON.stringify(traceFile)}, '1:pulse\\n');
+if (process.env.AGY_PORTER_HOME !== ${JSON.stringify(dataDir)}) throw new Error('wrong fixture home');
 fs.writeFileSync(${JSON.stringify(inboxReqFile)}, JSON.stringify({ input: 'BV184DQBWEFh' }));
 console.log('[哈基信使] 巡检完成，新增 2 条并投递搬运派单。');
 `
@@ -593,6 +597,7 @@ test('8. 独立 runPostArchiveHook 支持手动搬运补封、共享互斥锁防
   assert.equal(noCfg.skipped, true);
   assert.equal(noCfg.reason, 'not_configured');
   assert.equal(noCfg.ok, true);
+  assert.equal(readState(dataDir).postArchiveDirty, false);
 
   // 8b. 配置 postArchiveCommand 后：archivedCount=0 跳过，archivedCount>0 自动触发并解析摘要
   const countFile = path.join(base, 'hook-count.txt');
@@ -632,6 +637,7 @@ process.stdout.write(JSON.stringify({ ok: true, mode: 'offline-maintenance', ref
     assert.equal(busyRes.skipped, true);
     assert.equal(busyRes.reason, 'lock_held');
     assert.equal(busyRes.ok, true);
+    assert.equal(readState(dataDir).postArchiveDirty, true);
   } finally {
     heldLock.release();
   }
@@ -664,4 +670,131 @@ process.stdout.write(JSON.stringify({ ok: true, processed: 1, succeeded: 1, fail
   assert.equal(passedArgv.includes('--skip-post-archive'), true);
   // 8b 中执行了 1 次 + 8d 流水线执行了 1 次 = 总计精确 2 次（未双触发）
   assert.equal(fs.readFileSync(countFile, 'utf8').trim().split(/\r?\n/).length, 2);
+  assert.equal(readState(dataDir).postArchiveDirty, false);
+});
+
+test('待补回执只唤起 worker，不增加待下载数，不唤起后处理', async (t) => {
+  const dataDir = ensureStore(makeTempDir('agy-porter-pipe-receipt-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  writeJson(path.join(dataDir, 'pipeline.json'), { postArchiveCommand: ['fake-hook'] });
+  const calls = [];
+  const run = () => runAutoArchivePipeline({
+    dataDir,
+    execChildImpl: async (command, args) => {
+      calls.push({ command, args });
+      return { ok: true, exitCode: 0, durationMs: 1, stdout: '{"ok":true,"archivedCount":0}' };
+    },
+  });
+  const pendingReceipt = { dedupeKey: 'porter:batch:example' };
+  const jobs = [{ status: 'done' }, { status: 'failed' }];
+  saveJobs([...jobs, { status: 'cancelled', pendingReceipt }, { status: 'done', pendingReceipt: {} }], dataDir);
+  assert.equal((await run()).steps.porter.reason, 'no_pending_work');
+  assert.equal(calls.length, 0);
+
+  saveJobs(jobs.map((job) => ({ ...job, pendingReceipt })), dataDir);
+  const { steps, ok } = await run();
+  assert.equal(ok, true);
+  assert.equal(steps.porter.skipped, false);
+  assert.equal(steps.porter.pendingCheck.pendingReceiptCount, 2);
+  assert.equal(steps.porter.pendingCheck.queuedJobsCount, 0);
+  assert.equal(steps.porter.pendingCheck.jobsPendingCount, 0);
+  assert.equal(steps.postArchive.reason, 'no_new_archives');
+  assert.equal(readState(dataDir).postArchiveDirty, false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].args[0], path.join(REPO_ROOT, 'scripts', 'worker.mjs'));
+  assert.ok(calls[0].args.includes('--skip-post-archive'));
+  saveJobs(jobs, dataDir);
+  assert.equal((await run()).steps.porter.reason, 'no_pending_work');
+  assert.equal(calls.length, 1);
+});
+
+test('后处理锁按持有者的有效超时加 5 分钟，至少 15 分钟，不受竞争者短配置影响', async (t) => {
+  const base = makeTempDir('agy-porter-pipe-timeout-');
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const minute = 60_000;
+  for (const [name, timeout, fallback, ttl] of [
+    ['command', 20, 2, 25], ['config', null, 18, 23], ['floor', 1, 1, 15],
+  ]) {
+    const dataDir = ensureStore(path.join(base, name));
+    const short = writeJson(path.join(dataDir, 'short.json'), { postArchiveCommand: ['fake-short'] });
+    writeJson(path.join(dataDir, 'pipeline.json'), {
+      postArchiveCommand: { command: 'fake-long', timeoutMs: timeout && timeout * minute },
+      timeouts: { postArchiveMs: fallback * minute },
+    });
+    const start = Date.now();
+    const owner = { dataDir, archivedCount: 1, nowFn: () => start };
+    const calls = [];
+    let next;
+    const result = await runPostArchiveHook({
+      ...owner,
+      execChildImpl: async (cmd, args, opts) => {
+        calls.push(opts.timeoutMs);
+        const other = await runAutoArchivePipeline({
+          dataDir, configPath: short, forcePostArchive: true,
+          nowFn: () => start + ttl * minute - 1, isPidAliveFn: () => true,
+          execChildImpl: async () => { calls.push('overlap'); },
+        });
+        calls.push(other.steps.postArchive.reason);
+        next = acquirePipelineLock({
+          dataDir, fileName: DEFAULT_POST_ARCHIVE_LOCK_FILENAME, staleMs: 15 * minute,
+          nowFn: () => start + ttl * minute, isPidAliveFn: () => true,
+        });
+        calls.push(next.staleReason);
+        return { ok: true, exitCode: 0, durationMs: 1, stdout: '{}' };
+      },
+    });
+    assert.equal(result.ok, true, result.error);
+    assert.deepEqual(calls, [(timeout || fallback) * minute, 'lock_held', 'age_exceeded']);
+    assert.ok(fs.existsSync(path.join(dataDir, 'locks', DEFAULT_POST_ARCHIVE_LOCK_FILENAME)));
+    assert.equal(next.release(), true);
+  }
+});
+
+test('普通失败、无配置和无新入库不置位，补跑中再次撞锁留给下一轮', async (t) => {
+  const dataDir = ensureStore(makeTempDir('agy-porter-pipe-dirty-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const calls = [];
+  const execChildImpl = async (cmd) => {
+    calls.push(cmd);
+    return { ok: true, exitCode: 0, durationMs: 1, stdout: '{"ok":true}' };
+  };
+  const run = (opts) => runPostArchiveHook({ dataDir, execChildImpl, ...opts });
+  const idle = () => runAutoArchivePipeline({ dataDir, execChildImpl });
+  const lock = acquirePipelineLock({ dataDir, fileName: DEFAULT_POST_ARCHIVE_LOCK_FILENAME });
+  assert.equal(lock.acquired, true);
+  try {
+    assert.equal((await run({ archivedCount: 1 })).reason, 'not_configured');
+    writeJson(path.join(dataDir, 'pipeline.json'), { postArchiveCommand: ['fake-hook'] });
+    assert.equal((await run()).reason, 'no_new_archives');
+    assert.equal(readState(dataDir).postArchiveDirty, false);
+    assert.equal((await run({ archivedCount: 1 })).reason, 'lock_held');
+    assert.equal((await run({ archivedCount: 2 })).reason, 'lock_held');
+    assert.equal(readState(dataDir).postArchiveDirty, true);
+  } finally {
+    lock.release();
+  }
+  const retry = await run({
+    execChildImpl: async (cmd) => {
+      calls.push(cmd);
+      calls.push((await run({ archivedCount: 1 })).reason);
+      return { ok: true, exitCode: 0, durationMs: 1, stdout: '{"ok":false,"error":"fake failure"}' };
+    },
+  });
+  assert.equal(retry.ok, false);
+  assert.equal(retry.error, 'fake failure');
+  assert.equal(readState(dataDir).postArchiveDirty, true);
+  const next = await idle();
+  assert.equal(next.steps.porter.skipped, true);
+  assert.equal(next.steps.postArchive.ok, true);
+  assert.equal(next.steps.postArchive.skipped, false);
+  assert.equal(readState(dataDir).postArchiveDirty, false);
+  assert.equal((await idle()).steps.postArchive.reason, 'no_new_archives');
+  assert.deepEqual(calls, ['fake-hook', 'lock_held', 'fake-hook']);
+  const failed = await run({
+    archivedCount: 1,
+    execChildImpl: async () => ({ ok: false, exitCode: 7, durationMs: 1, error: 'fake failure' }),
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(readState(dataDir).postArchiveDirty, false);
+  assert.equal((await idle()).steps.postArchive.reason, 'no_new_archives');
 });

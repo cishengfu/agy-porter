@@ -3,12 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteFile, ensureStore } from '../lib/store.mjs';
+import { assertSafeDirPath } from '../lib/redact.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   let targetDir = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-porter');
-  let dataDir = path.join(os.homedir(), '.agy-porter');
+  let dataDir;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -20,6 +21,14 @@ function parseArgs(argv) {
     else dataDir = value;
   }
   return { targetDir, dataDir };
+}
+
+function resolveDataDir(explicitDir, previousHome) {
+  if (explicitDir) return path.resolve(explicitDir);
+  if (previousHome === undefined) return path.join(os.homedir(), '.agy-porter');
+  const message = '已有 AGY_PORTER_HOME 无效，请检查 mcp_config.json 或显式指定 --data-dir。';
+  if (typeof previousHome === 'string' && previousHome !== previousHome.trim()) throw new Error(message);
+  return assertSafeDirPath(previousHome, message);
 }
 
 function checkRootDir(dir, label) {
@@ -99,20 +108,31 @@ export function installPlugin(opts = {}) {
   const targetDir = path.resolve(
     opts.targetDir || path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-porter')
   );
-  const dataDir = path.resolve(opts.dataDir || path.join(os.homedir(), '.agy-porter'));
   checkRootDir(targetDir, '安装目标');
-  checkRootDir(dataDir, '数据');
   const targetLocation = physicalDirectory(targetDir);
-  const dataLocation = physicalDirectory(dataDir);
   const sourceLocation = physicalDirectory(REPO_ROOT);
+  if (targetLocation === path.parse(targetLocation).root || within(targetLocation, sourceLocation)) {
+    throw new Error('安装目录与源码、数据目录或磁盘根目录冲突。');
+  }
 
-  if (
-    targetLocation === path.parse(targetLocation).root ||
-    dataLocation === path.parse(dataLocation).root ||
-    within(targetLocation, sourceLocation) ||
-    within(dataLocation, targetLocation) ||
-    sourceLocation === dataLocation
-  ) {
+  const manifestPath = path.join(targetDir, 'plugin.json');
+  const existingPlugin = checkChildPath(targetDir, 'plugin.json', 'file');
+  if (existingPlugin && readObject(manifestPath).name !== 'agy-porter') {
+    throw new Error('目标目录属于其他插件。');
+  }
+  if (!existingPlugin && fs.existsSync(targetDir) && fs.readdirSync(targetDir).length) {
+    throw new Error('请选择空目录或已有的 agy-porter 插件目录。');
+  }
+  checkChildPath(targetDir, 'mcp_config.json', 'file');
+  const mcpPath = path.join(targetDir, 'mcp_config.json');
+  const previous = readObject(mcpPath);
+  const previousServers = section(previous.mcpServers);
+  const ownServer = section(previousServers['agy-porter']);
+  const ownEnv = section(ownServer.env);
+  const dataDir = resolveDataDir(opts.dataDir, ownEnv.AGY_PORTER_HOME);
+  checkRootDir(dataDir, '数据');
+  const dataLocation = physicalDirectory(dataDir);
+  if (dataLocation === path.parse(dataLocation).root || within(dataLocation, targetLocation) || sourceLocation === dataLocation) {
     throw new Error('安装目录与源码、数据目录或磁盘根目录冲突。');
   }
 
@@ -123,15 +143,6 @@ export function installPlugin(opts = {}) {
   const uiHtmlPath = path.join(REPO_ROOT, 'ui', 'porter.html');
   if (!fs.statSync(uiHtmlPath, { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`未找到构建后的面板 HTML：${uiHtmlPath}（请先执行 npm run build:ui）`);
-  }
-
-  const manifestPath = path.join(targetDir, 'plugin.json');
-  const existingPlugin = checkChildPath(targetDir, 'plugin.json', 'file');
-  if (existingPlugin && readObject(manifestPath).name !== 'agy-porter') {
-    throw new Error('目标目录属于其他插件。');
-  }
-  if (!existingPlugin && fs.existsSync(targetDir) && fs.readdirSync(targetDir).length) {
-    throw new Error('请选择空目录或已有的 agy-porter 插件目录。');
   }
 
   const entries = [
@@ -157,14 +168,9 @@ export function installPlugin(opts = {}) {
       throw new Error('安装会覆盖其他目录的文件，请选择专用插件目录。');
     }
   }
-  checkChildPath(targetDir, 'mcp_config.json', 'file');
 
   const runtime = resolveNodeRuntime();
   const mcpServerPath = path.join(targetDir, 'scripts', 'mcp-server.mjs');
-  const mcpPath = path.join(targetDir, 'mcp_config.json');
-  const previous = readObject(mcpPath);
-  const previousServers = section(previous.mcpServers);
-  const ownServer = section(previousServers['agy-porter']);
   const ownTools = { ...section(ownServer.tools) };
 
   for (const [name, eager] of [
@@ -180,7 +186,7 @@ export function installPlugin(opts = {}) {
   }
 
   const nextEnv = {
-    ...section(ownServer.env),
+    ...ownEnv,
     AGY_PORTER_HOME: dataDir,
     ...runtime.mcpEnvExtra,
   };

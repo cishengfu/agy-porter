@@ -511,6 +511,30 @@ test('两道安全门禁全盘不足：预检不白下流量安全暂停不标 f
   assert.match(alerts[1].body, /暂存保护/);
   assert.ok(alerts[1].body.includes(stepGate2.stagingDir));
 
+  // 再次预检不通过仍保留暂存位置。随后逐轮复验，连 XML 的实际占用也不能漏算。
+  let verified = 0;
+  const resume = (bytes) => processNextJob({
+    dataDir, pulseDataDir: pulseDir, getFreeSpaceBytes: () => bytes,
+    execToolImpl: mockExecGate2.fn, toolsOverride: makeMockTools(),
+    probeImpl: async () => { verified++; return makeMockProbe()(); },
+  });
+  const blocked = await resume(100 * GB_BYTES);
+  assert.equal(blocked.stagingPreserved, true);
+  assert.equal(readJobs(dataDir).items[0].stagingDir, stepGate2.stagingDir);
+  assert.equal(verified, 0);
+  const short = await resume(200 * GB_BYTES + 64 * 1024);
+  assert.equal(short.paused, true);
+  assert.equal(short.stagingDir, stepGate2.stagingDir);
+  assert.equal(verified, 1);
+  assert.deepEqual(fs.readdirSync(short.stagingDir), stagedFiles);
+  const enough = await resume(201 * GB_BYTES);
+  assert.equal(enough.status, 'done');
+  assert.equal(enough.archivedFiles.length, 2);
+  assert.equal(verified, 2);
+  assert.equal(mockExecGate2.calls.length, 1);
+  assert.equal(readJobs(dataDir).items[0].stagingDir, '');
+  assert.equal(fs.existsSync(stepGate2.stagingDir), false);
+
   assertRealPulseUntouched(realBefore);
 });
 

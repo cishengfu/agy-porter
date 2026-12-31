@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runPostArchiveHook } from '../lib/pipeline.mjs';
+import { needsPostArchive, runPostArchiveHook } from '../lib/pipeline.mjs';
 import { getQueueOverview, runQueueBatch } from '../lib/queue.mjs';
-import { redactSecrets } from '../lib/redact.mjs';
-import { ensureStore, formatLocalIso, getDataDir, readConfig, readSecrets, saveState } from '../lib/store.mjs';
+import { assertSafeDirPath, redactSecrets } from '../lib/redact.mjs';
+import { ensureStore, formatLocalIso, getDataDir, readConfig, readSecrets, saveState, withStoreLock } from '../lib/store.mjs';
 
-export function parseWorkerArgs(argv) {
+export function parseWorkerArgs(argv = []) {
+  let help = false;
   let once = false;
   let json = false;
   let skipPostArchive = false;
@@ -16,21 +17,34 @@ export function parseWorkerArgs(argv) {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--once') {
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--once') {
       once = true;
     } else if (arg === '--json') {
       json = true;
     } else if (arg === '--skip-post-archive') {
       skipPostArchive = true;
-    } else if (arg === '--max-jobs' && argv[i + 1]) {
-      maxJobs = Math.max(1, Number(argv[++i]) || 50);
-    } else if (arg === '--data-dir' && argv[i + 1]) {
-      dataDir = argv[++i];
-    } else if ((arg === '--pulse-dir' || arg === '--pulse-data-dir') && argv[i + 1]) {
-      pulseDataDir = argv[++i];
+    } else {
+      const key = arg.split('=', 1)[0];
+      if (!['--max-jobs', '--data-dir', '--pulse-dir', '--pulse-data-dir'].includes(key)) {
+        throw new Error('不支持的参数，请使用 --help 查看用法。');
+      }
+      const value = arg.includes('=') ? arg.slice(key.length + 1) : argv[++i];
+      if (!value?.trim() || value.startsWith('-')) throw new Error(`${key} 缺少有效参数值。`);
+      if (key === '--max-jobs') {
+        maxJobs = Number(value);
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(maxJobs) || maxJobs < 1) {
+          throw new Error('--max-jobs 必须是正整数。');
+        }
+      } else if (key === '--data-dir') {
+        dataDir = assertSafeDirPath(value, '--data-dir 需要完整绝对路径。');
+      } else {
+        pulseDataDir = assertSafeDirPath(value, `${key} 需要完整绝对路径。`);
+      }
     }
   }
-  return { once, json, skipPostArchive, maxJobs, dataDir, pulseDataDir };
+  return { help, once, json, skipPostArchive, maxJobs, dataDir, pulseDataDir };
 }
 
 export function buildWorkerSummaryPayload(dataDir, summary, opts = {}) {
@@ -64,6 +78,17 @@ export function buildWorkerSummaryPayload(dataDir, summary, opts = {}) {
 
 async function main() {
   const args = parseWorkerArgs(process.argv.slice(2));
+  if (args.help) {
+    console.log(`用法: node scripts/worker.mjs [选项]
+  --once                  只运行一轮（默认持续轮询）
+  --json                  单轮输出 JSON 摘要
+  --max-jobs <n>          每轮最多处理的任务数（默认 50）
+  --data-dir <dir>        搬运工数据目录
+  --pulse-dir <dir>       信使数据目录（同 --pulse-data-dir）
+  --skip-post-archive     跳过归档后处理
+  -h, --help              显示帮助`);
+    return;
+  }
   const dataDir = ensureStore(args.dataDir || undefined);
   const pulseDataDir = args.pulseDataDir || undefined;
   const controller = new AbortController();
@@ -91,8 +116,10 @@ async function main() {
   let lastErr = '';
 
   do {
-    saveState({ workerPid: process.pid, workerHeartbeatAt: formatLocalIso() }, dataDir);
     try {
+      await withStoreLock(dataDir, () => {
+        saveState({ workerPid: process.pid, workerHeartbeatAt: formatLocalIso() }, dataDir);
+      });
       lastSummary = await runQueueBatch({
         dataDir,
         pulseDataDir,
@@ -111,7 +138,7 @@ async function main() {
           `[agy-porter:worker] 本轮处理 inbox=${lastSummary.inbox.processedRequests}，搬运=${lastSummary.processed}（成功 ${lastSummary.succeeded} / 失败 ${lastSummary.failed} / 溢流 ${lastSummary.usedFallbackCount}${pauseTag}）`
         );
       }
-      if (!args.skipPostArchive && !controller.signal.aborted && Number(lastSummary?.archivedCount) > 0) {
+      if (!args.skipPostArchive && !controller.signal.aborted && needsPostArchive(dataDir, lastSummary.archivedCount)) {
         lastPostArchive = await runPostArchiveHook({
           dataDir,
           archivedCount: lastSummary.archivedCount,

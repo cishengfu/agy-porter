@@ -677,9 +677,11 @@ test('v0.3.0-5: 合集历史全集回补派单安全转为 awaiting_approval 结
     pulseMessageId: 'pls-msg-upgrade-01',
     sourceUrl: 'https://space.bilibili.com/778899/lists/445566?type=season',
   };
-  dropInboxRequest(backfillPayload, { porterDataDir: dataDir });
+  const firstRequest = dropInboxRequest(backfillPayload, { porterDataDir: dataDir });
   // 故意再投递一份重复回补单，验证去重不建双单
-  dropInboxRequest(backfillPayload, { porterDataDir: dataDir });
+  const repeatRequest = dropInboxRequest(backfillPayload, { porterDataDir: dataDir });
+  assert.equal(drainInboxRequests({ dataDir }).length, 2);
+  assert.ok(fs.existsSync(firstRequest.path) && fs.existsSync(repeatRequest.path));
 
   // 阶段 A：consumeInbox 不发任何网络请求、不丢弃、不报错、不失控进入 pending，而是转为 awaiting_approval 结构化合集待办
   let fetchCalledInConsume = 0;
@@ -697,6 +699,8 @@ test('v0.3.0-5: 合集历史全集回补派单安全转为 awaiting_approval 结
   assert.equal(inboxRes.backfillQueued, 1);
   assert.equal(inboxRes.skipped, 1);
   assert.equal(inboxRes.errors.length, 0);
+  assert.equal(fs.existsSync(firstRequest.path), false);
+  assert.equal(fs.existsSync(repeatRequest.path), false);
 
   const jobsAfterConsume = readJobs(dataDir).items;
   assert.equal(jobsAfterConsume.length, 1);
@@ -782,6 +786,9 @@ test('v0.3.0-5: 合集历史全集回补派单安全转为 awaiting_approval 结
   const childEp = finalJobs.find((j) => j.bvid === 'BV1Q5dZBWEeD');
   assert.equal(childEp.status, 'pending');
   assert.equal(childEp.mediaType, 'video');
+  assert.equal(childEp.parentPulseMessageId, seasonJob.pulseMessageId);
+  assert.ok(!childEp.pulseMessageId && !childEp.pulseDedupeKey);
+  assert.equal(childEp.dedupeKey, 'bilibili:video:BV1Q5dZBWEeD');
   assert.equal(childEp.seasonId, '445566');
   assert.equal(childEp.ownerMid, '778899');
   assert.equal(childEp.targetSubdir, path.join('B站 - up主合集', '示例合集UP', '高能连载剧场'));
