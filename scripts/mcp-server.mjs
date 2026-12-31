@@ -50,7 +50,7 @@ const PKG_VERSION = (() => {
       // 安装态仅携带 plugin.json
     }
   }
-  return '0.3.0';
+  return '0.3.1';
 })();
 
 const SERVER_INFO = {

@@ -3,7 +3,7 @@
   <h1>哈基搬运工 · AGY Porter</h1>
   <p>与哈基信使双层解耦的本地素材自动搬运、多盘存量认领防重下与个人图书馆规范入库执行中枢</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.3.0-263f5c?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.3.1-263f5c?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/worker-headless-blue?style=flat-square" alt="headless-worker" />
@@ -28,9 +28,9 @@
   - 支持单视频 `BV`、公开收藏夹 `fav`、UP 主合集 `season`、旧版视频列表 `series` 及 `up:<mid>:<keyword>` 关键词筛选；
   - 默认采用清爽的同系列扁平目录（`<标题>.<BVID>.<CID>.mp4` + 同名 `.xml` 弹幕），所有下载先在独立暂存区完成并经 `ffprobe` 校验后再跨盘原子移入目标库；
   - 内置通用「跨盘自动续号」识别（`lib/naming.mjs`）：入库前跨 `scanRoots + writeRoot + fallbackWriteRoots` 只读识别目标系列目录既有序号风格（支持 `01.`、`001_`、`01_`、`1.` 等），无编号目录严格维持零前缀，且完整保留操作系统允许的原有标题符号。
-- **与哈基信使（`agy-pulse v0.5.0+`）零侵入双向联动与三路分拣消费**
-  - 完整消费 `~/.agy-porter/inbox/` 派单（支持单期 `single_download`、连载首期 `series_upgrade` 保留完整 `triageRoute` / `seasonId` / `seasonTitle` / `ownerMid` / `pulseMessageId` 元数据，以及 `kind: "season"` + `backfillHistory: true` 合集历史全集回补单安全转为 `awaiting_approval` 结构化待办任务防失控下载）；严防 `targetSubdir` 路径穿越（`..` 等非法段拦截隔离）；
-  - 整批完工、主盘溢流、全盘余量告急自动暂停（24h 节流防刷屏）或出现需人工放行阻塞时，聚合回推一条精简通知到 `~/.agy-pulse/`（支持全链路透传 `pulseDataDir` 隔离防串台），绝不单条刷屏。
+- **与哈基信使（`agy-pulse v0.5.1+`）零侵入双向联动、三路分拣消费与入库自动静默已读**
+  - 完整消费 `~/.agy-porter/inbox/` 派单（支持单期 `single_download`、连载首期 `series_upgrade` 保留完整 `triageRoute` / `seasonId` / `seasonTitle` / `ownerMid` / `pulseMessageId` / `pulseDedupeKey` / `pulseSourceId` 元数据，以及 `kind: "season"` + `backfillHistory: true` 合集历史全集回补单安全转为 `awaiting_approval` 结构化待办任务防失控下载）；严防 `targetSubdir` 路径穿越（`..` 等非法段拦截隔离）；
+  - 整批完工、主盘溢流、全盘余量告急自动暂停（24h 节流防刷屏）或出现需人工放行阻塞时，通过单锁原子写回推 `receiptVersion: 2` 聚合回执到 `~/.agy-pulse/`（支持全链路透传 `pulseDataDir` 隔离防串台）；遵循信使 `collectors.bilibili.autoReadOnPorterSuccess`（缺省开启）在全成功入库（含备用盘溢流成功）时自动静默三连销账（对应 B 站源消息 + 历史已完全恢复的失败回执 + 本次新回执均置 `read: true` 并同步刷新 `unread-summary.json`），同时严格保护失败项、待放行项、告警回执、首次合集提级交互卡片与非搬运渠道消息。
 
 ## 数据隔离与安全边界
 

@@ -1,4 +1,4 @@
-# 哈基搬运工 · AGY Porter — 架构与核心契约（v0.3.0）
+# 哈基搬运工 · AGY Porter — 架构与核心契约（v0.3.1）
 
 ## 1. 定位与边界
 
@@ -61,12 +61,15 @@
 - 结构化元数据（含 `schemaVersion`、`mediaType`、`sourcePlatform`、`sourceId`、`bvid`、`cid`、`title`、`creator`、`series`、`publishedAt`、`fetchedAt`、`quality`、`files`、`sha256`）集中写入 `~/.agy-porter/indexes/<seriesKey>.json`（可选同步写系列目录内单文件 `.porter-index.json`），避免每集散落过多零碎副文件。
 - 所有下载先落在 `~/.agy-porter/staging/<jobId>/`，经校验通过后再原子移入目标库，绝不在正式库残留 `.part` 半残文件。
 
-### 3.5 与哈基信使（`agy-pulse v0.5.0+`）双向零侵入协议与三路分拣契约
+### 3.5 与哈基信使（`agy-pulse v0.5.1+`）双向零侵入协议、三路分拣与自动静默已读契约
 
 - **信使 → 搬运工（`~/.agy-porter/inbox/<jobReqId>.json`）**：
-  - **单期派单（`triageRoute: "single_download"` 或 `"series_upgrade"`）**：`drainInboxRequests` 校验并干净保留 `input`、`bvid`、`dedupeKey`、`targetSubdir`（单期默认 `B站 - 我的收藏夹`，连载首期为 `B站 - up主合集/<UP主>/<合集名>`）、`series`、`creator`、`title`、`autoApprove`、`origin`、`pulseMessageId`、`triageRoute`、`seasonId`、`seasonTitle`、`ownerMid`；严防 `targetSubdir` 路径穿越（含 `..`、绝对路径、盘符、UNC 或控制字符的派单一律改名 `.invalid` 拦截隔离）。
+  - **单期派单（`triageRoute: "single_download"` 或 `"series_upgrade"`）**：`drainInboxRequests` 校验并干净保留 `input`、`bvid`、`dedupeKey`、`sourceUrl`、`targetSubdir`（单期默认 `B站 - 我的收藏夹`，连载首期为 `B站 - up主合集/<UP主>/<合集名>`）、`series`、`creator`、`title`、`autoApprove`、`origin`、`pulseMessageId`、`pulseDedupeKey`、`pulseSourceId`、`triageRoute`、`seasonId`、`seasonTitle`、`ownerMid`，并贯穿 `jobs.json`（含 `retryFailedJobs` 重试保留）、`processNextJob` 与 `runQueueBatch` 批次摘要直达回执提交阶段；严防 `targetSubdir` 路径穿越（含 `..`、绝对路径、盘符、UNC 或控制字符的派单一律改名 `.invalid` 拦截隔离）。
   - **合集历史全集回补派单（`kind: "season"`, `backfillHistory: true`, `origin: "agy-pulse:series-upgrade"`）**：`consumeInbox` 识别后绝不静默丢弃或直接按单视频 URL 报错失败，亦不绕过门禁触发失控全集下载；统一落盘为 `status: "awaiting_approval"`、`mediaType: "collection"`、`kind: "season"`、`backfillHistory: true`（含 `seasonId`、`ownerMid`、`seasonTitle`、`targetSubdir`）的结构化合集待办任务。用户显式放行后，由 `processNextJob` 拦截并安全调用 `adapter.expand` 按本地存量账本去重拆单为缺集单视频任务，绝不把合集 URL 误喂给 `BBDown`。
-- **搬运工 → 信使**：遵循聚合不刷屏原则，仅在整批任务完工、出现 `awaiting_approval` 需人工放行或触发全盘余量告急自动暂停（按 `disk-alert-state.json` 默认 24h 节流冷却、恢复高于阈值自动清除冷却）时，通过带锁安全写回推一条摘要/告警消息到 `~/.agy-pulse/`（支持全链路透传 `pulseDataDir` 隔离，兼容 `pulse_ingest` 数据格式）。
+- **搬运工 → 信使（零源码耦合、单锁原子三连销账，`receiptVersion: 2`）**：
+  - 遵循聚合不刷屏原则，在复用 `<pulseDataDir>/.write-locks/` 票据锁的单次临界区内完成：读 `config.json`（`collectors.bilibili.autoReadOnPorterSuccess`，缺失默认 `true`，仅显式 `=== false` 回退旧行为）→ 读 `messages.jsonl` → 执行三连销账 → 追加新回执 → 同目录临时文件 + `fsyncSync` + Windows 重试 `renameSync` 原子替换 `messages.jsonl` → 同步刷新 `unread-summary.json`。
+  - 仅当开关开启、非告警/非审批回执（排除 `porter:all-disks-low:` / `porter:approval:` / `porter:season-backfill:`）且 `succeededItems.length > 0 && failedCount === 0 && awaitingApprovalCount === 0`（含备用盘溢流成功）时，新回执直标 `read: true`；同时按 `pulseMessageId > pulseDedupeKey > bvid/sourceUrl` 精准销账对应 B 站源消息（严禁误伤 `note_only`、`already_tracked_series`、纯送学源、首次 `series_upgrade` 提级交互卡片及 GitHub/RSS/折扣雷达/本地仓库/Gmail 等非搬运消息），并跨批次累计追踪 `resolvedFailedKeys`，仅当旧失败回执全部失败项均证明入库成功后才整条标为 `read: true` 并记 `reconciledAt`。
+  - 含失败、待审批、全盘余量告警（按 `disk-alert-state.json` 默认 24h 节流冷却）或开关关闭时，回执固定 `read: false` 强提醒（支持全链路透传 `pulseDataDir` 隔离防串台）。
 - **单轮结构化摘要（`scripts/worker.mjs --once [--json]`）**：单轮退出时稳定输出结构化 JSON（含 `processed` / `succeeded` / `failed` / `awaitingApproval` / `archivedCount` / `usedFallbackCount` / `archivedPaths` / `paused` / `pausedReason` / `allDisksLow` / `diskAlert` / `halted` / `haltReason`），全盘余量暂停时返回 `ok: true`、`pausedReason: "all_disks_low"` 且退出码保持 `0`，便于外部定时编排脚本精准决策。
 
 ## 4. 刻意暂缓项与预留接口

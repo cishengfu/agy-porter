@@ -1,6 +1,6 @@
 # 哈基搬运工 · AGY Porter 详细指南（上手、原理与大白话翻译）
 
-> 本文档面向所有 Google Antigravity 用户，介绍 **`agy-porter`（v0.3.0）** 的定位理念、**装上与没装的实际差异**、外部媒体工具准备、多盘存量认领防重下与全盘余量预警暂停保护、与 `agy-pulse v0.5.0` 三路分拣联动、独立无头 Worker / 无人值守防下架流水线与常见排查。
+> 本文档面向所有 Google Antigravity 用户，介绍 **`agy-porter`（v0.3.1）** 的定位理念、**装上与没装的实际差异**、外部媒体工具准备、多盘存量认领防重下与全盘余量预警暂停保护、与 `agy-pulse v0.5.1+` 三路分拣及入库自动静默已读联动、独立无头 Worker / 无人值守防下架流水线与常见排查。
 
 ---
 
@@ -63,9 +63,10 @@
 | UP 主关键词筛选 | `up:<mid>:<关键词>` |
 
 - **先预览再动手**：入队时可勾选 `dryRun`（预演），先看清单里“将新增几集 / 已命中存量跳过几集”，确认无误再真正入队。
-- **与哈基信使（`agy-pulse v0.5.0+`）三路分拣联动**：
-  - 单期精华（`triageRoute: "single_download"`）自动直入收藏夹目标子目录，连载首期（`triageRoute: "series_upgrade"`）自动落盘至 `B站 - up主合集/<UP主>/<合集名>` 并完整保留 `seasonId` / `seasonTitle` / `ownerMid` 元数据；
-  - 若在信使一键升级合集追更并勾选回补历史（`kind: "season"`, `backfillHistory: true`），搬运工将其安全转为 `awaiting_approval` 结构化合集待办任务（避免失控全集下载或把合集 URL 误喂给 `BBDown`），经人工放行后再按本地存量自动跳过老集展开缺集。
+- **与哈基信使（`agy-pulse v0.5.1+`）三路分拣与入库自动静默已读联动**：
+  - 单期精华（`triageRoute: "single_download"`）自动直入收藏夹目标子目录，连载首期（`triageRoute: "series_upgrade"`）自动落盘至 `B站 - up主合集/<UP主>/<合集名>` 并完整保留 `seasonId` / `seasonTitle` / `ownerMid` / `pulseMessageId` / `pulseDedupeKey` 元数据；
+  - 若在信使一键升级合集追更并勾选回补历史（`kind: "season"`, `backfillHistory: true`），搬运工将其安全转为 `awaiting_approval` 结构化合集待办任务（避免失控全集下载或把合集 URL 误喂给 `BBDown`），经人工放行后再按本地存量自动跳过老集展开缺集；
+  - 搬运工全成功入库后（含主盘不足自动溢流至备用盘成功），默认遵循信使 `autoReadOnPorterSuccess` 开关，在单锁内原子将对应 B 站源消息、已完全恢复的历史失败回执与本次成功回执静默置为已读（完整留档可查，未读红点自动归零），而失败项、待放行任务、全盘余量告警及首次合集提级交互卡片仍保持强未读提醒。
 
 ### 第 4 步：执行搬运（面板内触发 或 独立无头 Worker 长跑）
 
