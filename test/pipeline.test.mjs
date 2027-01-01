@@ -54,7 +54,7 @@ function writeJson(filePath, obj) {
   return filePath;
 }
 
-test('1. 无待办单时自动跳过 porter 与 postArchive，并剥离 ANTIGRAVITY_* 环境变量', (t) => {
+test('1. 无待办单时跳过 porter 与 postArchive，Pulse 子进程不继承 IDE 和 B 站凭据变量', (t) => {
   const realBefore = readRealPulseSnapshot();
   const base = makeTempDir('agy-porter-pipe-idle-');
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -71,9 +71,10 @@ test('1. 无待办单时自动跳过 porter 与 postArchive，并剥离 ANTIGRAV
     `
 import fs from 'node:fs';
 fs.appendFileSync(${JSON.stringify(traceFile)}, 'pulse\\n');
-const leaked = Object.keys(process.env).filter((k) => /^ANTIGRAVITY_/i.test(k));
+const leaked = Object.keys(process.env).filter((k) => /^ANTIGRAVITY_|SESSDATA|BILI_COOKIE|BILI_JCT|BUVID|DEDEUSERID/i.test(k));
 fs.writeFileSync(${JSON.stringify(envLeakFile)}, JSON.stringify({
-  leaked, pulseHome: process.env.AGY_PULSE_HOME, porterHome: process.env.AGY_PORTER_HOME
+  leaked, pulseHome: process.env.AGY_PULSE_HOME, porterHome: process.env.AGY_PORTER_HOME,
+  deadline: Number(process.env.AGY_PULSE_DEADLINE_MS)
 }));
 console.log('[哈基信使] 开始执行零 Token 巡检。');
 console.log('[哈基信使] 巡检完成，新增 0 条动态。');
@@ -108,7 +109,10 @@ process.stdout.write(JSON.stringify({ ok: true, mode: 'offline-maintenance' }) +
   const cli = spawnSync(process.execPath, [PIPELINE_CLI, '--data-dir', dataDir, '--config', configPath, '--json'], {
     encoding: 'utf8',
     windowsHide: true,
-    env: { ...process.env, AGY_PORTER_HOME: path.join(base, 'other'), ANTIGRAVITY_FAKE_IDE_VAR: 'should-be-stripped' },
+    env: {
+      ...process.env, AGY_PORTER_HOME: path.join(base, 'other'), ANTIGRAVITY_FAKE_IDE_VAR: 'should-be-stripped',
+      SESSDATA: 'fixture', BILI_COOKIE: 'fixture', bili_jct: 'fixture', buvid3: 'fixture', DedeUserID: 'fixture',
+    },
   });
 
   assert.equal(cli.status, 0, cli.stderr);
@@ -127,6 +131,7 @@ process.stdout.write(JSON.stringify({ ok: true, mode: 'offline-maintenance' }) +
   // 验证剥离 ANTIGRAVITY_* 环境变量
   const envCheck = JSON.parse(fs.readFileSync(envLeakFile, 'utf8'));
   assert.deepEqual(envCheck.leaked, []);
+  assert.ok(envCheck.deadline > Date.now());
   assert.equal(envCheck.pulseHome, pulseDir);
   assert.equal(envCheck.porterHome, dataDir);
   // 验证锁文件已释放且日志落盘

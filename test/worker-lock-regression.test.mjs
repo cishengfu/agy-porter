@@ -232,3 +232,28 @@ test('定时 CLI 仅补投终态回执，下一轮不再启动 worker 或后处�
   assert.equal(JSON.parse(fs.readFileSync(file('pulse/messages.jsonl'), 'utf8')).dedupeKey, dedupeKey);
   assert.equal(fs.existsSync(hits), false);
 });
+
+for (const entry of ['worker', 'pipeline', 'porter_run', 'porter_ui_run']) {
+  test(`${entry} 从持久化降级任务回流合集，触发一次归档后处理`, (t) => {
+    const { dataDir, file, configure, run, hits } = fixture(t);
+    configure(true);
+    const bvid = 'BV1Test00Abc';
+    const id = 'pls-fixture';
+    const dedupeKey = 'bili:src:' + bvid;
+    const detectedSeason = { seasonId: '123', seasonTitle: '示例合集', epCount: 3, mid: '42' };
+    const source = { id, source: 'bilibili', kind: 'signal', dedupeKey, read: false,
+      meta: { bvid, ownerMid: '42', sourceId: 'src', triageDegraded: true, triageRoute: 'single_download' } };
+    fs.writeFileSync(file('pulse/messages.jsonl'), JSON.stringify(source) + '\n');
+    saveJobs([{ id: 'sample', title: 'sample', status: 'pending', adapter: 'bilibili',
+      bvid, dedupeKey: 'bilibili:video:' + bvid, triageDegraded: true, detectedSeason,
+      ownerMid: '42', pulseMessageId: id, pulseSourceId: 'src', pulseDedupeKey: dedupeKey }], dataDir);
+    const result = run(entry);
+    assert.equal(result.archivedCount, 1);
+    if (entry.startsWith('porter_')) assert.deepEqual(result.succeededItems[0].detectedSeason, detectedSeason);
+    else assert.equal(result.detectedSeasonCount, 1);
+    const [msg, receipt] = fs.readFileSync(file('pulse/messages.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(msg.meta.detectedSeason, detectedSeason);
+    assert.deepEqual(receipt.meta.succeededItems[0].detectedSeason, detectedSeason);
+    assert.equal(fs.readFileSync(hits, 'utf8'), 'x');
+  });
+}

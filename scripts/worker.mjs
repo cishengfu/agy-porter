@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { needsPostArchive, runPostArchiveHook } from '../lib/pipeline.mjs';
 import { getQueueOverview, runQueueBatch } from '../lib/queue.mjs';
-import { assertSafeDirPath, redactSecrets } from '../lib/redact.mjs';
+import { assertSafeDirPath, cookieSecrets, redactSecrets } from '../lib/redact.mjs';
 import { ensureStore, formatLocalIso, getDataDir, readConfig, readSecrets, saveState, withStoreLock } from '../lib/store.mjs';
 
 export function parseWorkerArgs(argv = []) {
@@ -55,6 +55,10 @@ export function buildWorkerSummaryPayload(dataDir, summary, opts = {}) {
     dataDir: getDataDir(dataDir),
     inboxProcessed: summary?.inbox?.processedRequests ?? 0,
     inboxIngested: summary?.inbox?.ingested ?? 0,
+    inboxErrorCount: summary?.inbox?.errors?.length ?? 0,
+    receiptPending: summary?.pulseReceipt?.pending === true,
+    detectedSeasonCount: [...(summary?.succeededItems || []), ...(summary?.failedItems || [])]
+      .filter((item) => item.detectedSeason).length,
     processed: summary?.processed ?? 0,
     succeeded: summary?.succeeded ?? summary?.done ?? 0,
     done: summary?.done ?? summary?.succeeded ?? 0,
@@ -157,7 +161,7 @@ async function main() {
       let explicit = [];
       try {
         const s = readSecrets(dataDir);
-        if (s.bilibiliCookie) explicit = [s.bilibiliCookie];
+        explicit = cookieSecrets(s.bilibiliCookie);
       } catch {
         // 忽略读取凭据异常
       }

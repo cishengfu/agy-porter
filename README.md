@@ -3,7 +3,7 @@
   <h1>哈基搬运工 · AGY Porter</h1>
   <p>与哈基信使双层解耦的本地素材自动搬运、多盘存量认领防重下与个人图书馆规范入库执行中枢</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.3.1-263f5c?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.3.2-263f5c?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/worker-headless-blue?style=flat-square" alt="headless-worker" />

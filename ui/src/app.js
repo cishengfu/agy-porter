@@ -1,6 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from './mcp-bridge.js';
 
-const app = new App({ name: 'agy-porter', version: '0.3.1' }, {});
+const app = new App({ name: 'agy-porter', version: '0.3.2' }, {});
 
 const STATUS_LABELS = {
   pending: '排队中',

@@ -18,7 +18,7 @@ import {
   retryFailedJobs,
   runQueueBatch,
 } from '../lib/queue.mjs';
-import { PublicError, redactSecrets } from '../lib/redact.mjs';
+import { cookieSecrets, PublicError, redactSecrets } from '../lib/redact.mjs';
 import {
   ensureStore,
   getDataDir,
@@ -50,7 +50,7 @@ const PKG_VERSION = (() => {
       // 安装态仅携带 plugin.json
     }
   }
-  return '0.3.1';
+  return '0.3.2';
 })();
 
 const SERVER_INFO = {
@@ -344,8 +344,8 @@ function appResult(text, structuredContent) {
   return { content: [{ type: 'text', text: String(text) }], structuredContent };
 }
 
-function sanitizeOutput(result, secrets) {
-  const secretList = [secrets.bilibiliCookie, secrets.bilibiliCookieFile].filter(Boolean);
+function sanitizeOutput(result, ...snapshots) {
+  const secretList = [...new Set(snapshots.flatMap((s) => [...cookieSecrets(s.bilibiliCookie), s.bilibiliCookieFile]))];
   const visit = (node) => {
     if (typeof node === 'string') return redactSecrets(node, secretList);
     if (Array.isArray(node)) return node.map(visit);
@@ -701,10 +701,7 @@ async function handleMessage(msg) {
       const secretsBefore = readSecrets(dir);
       const rawRes = await handleToolCall(params?.name, args);
       const secretsAfter = readSecrets(dir);
-      const mergedSecrets = {
-        bilibiliCookie: secretsAfter.bilibiliCookie || secretsBefore.bilibiliCookie,
-      };
-      return sendResult(id, sanitizeOutput(rawRes, mergedSecrets));
+      return sendResult(id, sanitizeOutput(rawRes, secretsBefore, secretsAfter));
     }
     if (method === 'resources/list') {
       return sendResult(id, {

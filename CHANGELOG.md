@@ -2,6 +2,15 @@
 
 All notable changes to `agy-porter` (哈基搬运工 · AGY Porter) are documented in this file.
 
+## [0.3.2] - 2027-01-02
+
+### Fixed
+- **配合 `agy-pulse v0.6.1` 方案 C 强化跨信箱与账本安全**：
+  - 校验派单附带的 `pulseMailbox` 摘要（16 位规范化路径 SHA-256），异信箱消费时零详情请求、零凭据读取并保留原单，非法摘要隔离为 `.invalid`；无摘要旧单兼容首次消费绑定。
+  - 单期下载若识别到所属合集，通过严格白名单校验的 `detectedSeason` 回流给哈基信使补确认卡片（绝不触碰既有老视频原件）。
+  - 账本、回执与派单读取统一采用严格 UTF-8 致命解码（`TextDecoder('utf-8', { fatal: true })`），遇非法字节拒写并原样保留原件与 `pendingReceipt` 待修复后补投，消费确认前按原字节哈希复核。
+  - 启动 Pulse 子进程时显式剔除 Cookie / SESSDATA / `bili_jct` / `buvid` / `dedeuserid` 等凭据环境变量，并强化分量脱敏。
+
 ## [0.3.1] - 2026-12-31
 
 ### Added
